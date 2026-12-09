@@ -5,39 +5,89 @@
   <title>AgentBridge</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@700;900&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
 </head>
 <body>
-  <header>
-    <div class="brand">
-      <span class="logo-mark">🌉</span>
-      <div class="brand-text">
-        <h1><a href="/">AgentBridge</a></h1>
-        <p id="tagline" class="tagline"></p>
+  <div class="shell">
+    <header class="topbar">
+      <span class="wordmark"><a href="/">AgentBridge</a></span>
+      <div class="topbar-actions">
+        <span class="badge" id="turn-badge">0 turns</span>
+        <button class="icon-btn" id="open-files" aria-label="Workspace files" title="Workspace files">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg>
+        </button>
+        {% if require_client_keys %}
+        <button class="icon-btn" id="open-keys" aria-label="API keys" title="API keys">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="M11 12 19.5 3.5M16 6l2.5 2.5M19 3l2 2"/></svg>
+        </button>
+        {% endif %}
+      </div>
+    </header>
+
+    <p id="ephemeral-banner" class="notice" role="note" hidden>
+      Demo hosting: this runs on serverless hosting, so the task, ledger and files can reset
+      without warning and may differ between page loads. For a workspace that keeps its
+      state, run AgentBridge locally or on PythonAnywhere (see the README).
+    </p>
+
+    <div class="thread-scroll" id="thread-scroll">
+      <div class="thread">
+        <div class="task-block">
+          <div class="task-row" id="task-row">
+            <div>
+              <div class="eyebrow">Task</div>
+              <p class="task-text" id="task-text"></p>
+            </div>
+            <button class="ghost-btn" id="edit-task">Edit</button>
+          </div>
+          <div class="task-edit" id="task-edit" hidden>
+            <textarea id="task-input" rows="3" placeholder="Describe what the agents should build..."></textarea>
+            <div class="task-edit-actions">
+              <span class="task-note" id="task-saved"></span>
+              <button class="ghost-btn" id="cancel-task">Cancel</button>
+              <button class="solid-btn" id="save-task">Save</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="timeline" id="timeline">
+          <div class="empty-state">No turns yet. Set a task above and give an agent the mic.</div>
+        </div>
       </div>
     </div>
-    <span id="status-dot" class="dot" title="polling /api/state"></span>
-  </header>
 
-  <p id="ephemeral-banner" class="banner" role="note" hidden>
-    Heads up: this demo runs on serverless hosting, so the task, ledger and files can reset without
-    warning and may differ between page loads. For a workspace that keeps its state, run AgentBridge
-    locally or on PythonAnywhere (see the README).
-  </p>
+    <div class="composer">
+      <div class="composer-inner">
+        <p class="composer-status" id="turn-status"></p>
+        <div class="composer-row">
+          <span class="composer-label">Next turn</span>
+          <div id="agent-buttons" class="agent-picker">
+            {% for agent in agents %}
+            <button class="pick" data-agent="{{ agent.name }}" data-provider="{{ agent.provider }}" title="{{ agent.name }} — {{ agent.provider }}/{{ agent.model }}">{{ agent.name }}</button>
+            {% endfor %}
+            <button id="auto-btn" class="pick" data-provider="auto" title="Follow whoever the last agent handed off to">auto</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
 
-  <main>
-    <section id="task-panel">
-      <h2>Task</h2>
-      <textarea id="task-input" rows="3" placeholder="Describe what the agents should build..."></textarea>
-      <button id="save-task">Save task</button>
-      <span id="task-saved" class="inline-note"></span>
-    </section>
+  <div class="scrim" id="scrim"></div>
 
-    {% if require_client_keys %}
-    <section id="keys-panel">
-      <h2>Your API keys</h2>
-      <p class="panel-note">
+  <aside class="drawer" id="files-drawer">
+    <div class="drawer-head"><span>Workspace</span><button id="close-files" aria-label="Close">&times;</button></div>
+    <div class="drawer-body">
+      <div class="eyebrow">Files</div>
+      <pre class="tree" id="file-tree"></pre>
+    </div>
+  </aside>
+
+  {% if require_client_keys %}
+  <aside class="drawer" id="keys-drawer">
+    <div class="drawer-head"><span>API keys</span><button id="close-keys" aria-label="Close">&times;</button></div>
+    <div class="drawer-body">
+      <p class="drawer-note">
         This deployment doesn't use its own API keys for you. Paste yours in below —
         by default they're saved only in your browser (localStorage) and sent straight
         to this app's own server for a single turn, never logged or written to disk.
@@ -47,51 +97,13 @@
         <a id="auth-login-link" href="/auth/login">Sign in with Google to save your keys across devices</a>
         <a id="auth-logout-link" href="/auth/logout" hidden>Sign out</a>
       </div>
-      <div class="key-row" data-provider="anthropic">
-        <label for="key-anthropic"><span class="agent-emoji"></span> Anthropic API key</label>
-        <input id="key-anthropic" type="password" autocomplete="off" placeholder="sk-ant-..." />
-      </div>
-      <div class="key-row" data-provider="openai">
-        <label for="key-openai"><span class="agent-emoji"></span> OpenAI API key</label>
-        <input id="key-openai" type="password" autocomplete="off" placeholder="sk-..." />
-      </div>
-      <button id="save-keys">Save keys</button>
-      <span id="keys-saved" class="inline-note"></span>
-    </section>
-    {% endif %}
-
-    <section id="controls-panel">
-      <h2>Take a turn</h2>
-      <div id="agent-buttons">
-        {% for agent in agents %}
-        <button class="agent-btn" data-agent="{{ agent.name }}" data-provider="{{ agent.provider }}" title="{{ agent.name }} — {{ agent.provider }}/{{ agent.model }}">
-          <span class="agent-emoji"></span>
-          <span class="agent-name">{{ agent.name }}</span>
-          <small>{{ agent.provider }}/{{ agent.model }}</small>
-        </button>
-        {% endfor %}
-        <button id="auto-btn" class="agent-btn" data-provider="auto" title="Follow whoever the last agent handed off to">
-          <span class="agent-emoji">🔁</span>
-          <span class="agent-name">Next in queue</span>
-        </button>
-      </div>
-      <p id="turn-status"></p>
-    </section>
-
-    <div id="columns">
-      <section id="ledger-panel">
-        <h2>Ledger</h2>
-        <div id="ledger-entries"></div>
-      </section>
-
-      <section id="files-panel">
-        <h2>Workspace</h2>
-        <pre id="file-tree"></pre>
-        <h3>File viewer</h3>
-        <pre id="file-view">(click a file path in the ledger to view it)</pre>
-      </section>
+      <label class="key-field"><span>Anthropic</span><input id="key-anthropic" type="password" autocomplete="off" placeholder="sk-ant-..." /></label>
+      <label class="key-field"><span>OpenAI</span><input id="key-openai" type="password" autocomplete="off" placeholder="sk-..." /></label>
+      <button class="solid-btn" id="save-keys">Save keys</button>
+      <span class="task-note" id="keys-saved"></span>
     </div>
-  </main>
+  </aside>
+  {% endif %}
 
   <script src="{{ url_for('static', filename='app.js') }}"></script>
 </body>

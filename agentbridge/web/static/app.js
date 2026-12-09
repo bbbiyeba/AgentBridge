@@ -1,48 +1,19 @@
-const statusDot = document.getElementById("status-dot");
+const turnBadge = document.getElementById("turn-badge");
+const taskRow = document.getElementById("task-row");
+const taskText = document.getElementById("task-text");
+const editTaskBtn = document.getElementById("edit-task");
+const taskEdit = document.getElementById("task-edit");
 const taskInput = document.getElementById("task-input");
+const cancelTaskBtn = document.getElementById("cancel-task");
 const saveTaskBtn = document.getElementById("save-task");
 const taskSavedNote = document.getElementById("task-saved");
-const ledgerEntries = document.getElementById("ledger-entries");
-const fileTree = document.getElementById("file-tree");
-const fileView = document.getElementById("file-view");
+const timeline = document.getElementById("timeline");
+const threadScroll = document.getElementById("thread-scroll");
 const turnStatus = document.getElementById("turn-status");
-const taglineEl = document.getElementById("tagline");
 
-let taskDirty = false;
 let lastEntryCount = -1;
 let turnInFlight = false;
-
-const PROVIDER_EMOJI = {
-  anthropic: "\u{1F7E0}", // orange circle
-  openai: "\u{1F7E2}", // green circle
-  ollama: "\u{1F999}", // llama
-  auto: "\u{1F501}", // repeat
-};
-
-const TAGLINES = [
-  "Multiple agents, one codebase, minimal adult supervision.",
-  "Claude, GPT, and a local llama, taking turns like it's a group project.",
-  "Turn-based pair programming, except there are three pairs and no eye contact.",
-  "The ledger remembers everything, even the mistakes.",
-  "Handing off code so you don't have to copy-paste it yourself.",
-];
-
-const THINKING_LINES = [
-  "reading the ledger like ancient scripture...",
-  "staring at the file tree, formulating opinions...",
-  "definitely not making this up as it goes...",
-  "arguing with itself about naming conventions...",
-  "drafting a JSON response, allegedly...",
-  "consulting the task, then ignoring half of it...",
-];
-
-taglineEl.textContent = TAGLINES[Math.floor(Math.random() * TAGLINES.length)];
-
-document.querySelectorAll("[data-provider]").forEach((el) => {
-  const emoji = PROVIDER_EMOJI[el.dataset.provider];
-  const slot = el.querySelector(".agent-emoji");
-  if (emoji && slot && !slot.textContent) slot.textContent = emoji;
-});
+let pollFailed = false;
 
 // Every API call goes through here so failures are reported the same way:
 // a non-2xx status, an {ok:false} body, a network error, or a non-JSON
@@ -80,6 +51,84 @@ function flash(el, text, isError = false, ms = 2200) {
   setTimeout(() => el.classList.remove("show"), isError ? ms * 3 : ms);
 }
 
+function escapeHtml(s) {
+  // String(): ledger fields come from AI output, so never assume their type.
+  const text = s !== null && typeof s === "object" ? JSON.stringify(s) : String(s ?? "");
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+// ---- side panels ----
+const scrim = document.getElementById("scrim");
+const filesDrawer = document.getElementById("files-drawer");
+const keysDrawer = document.getElementById("keys-drawer");
+
+function openDrawer(drawer) {
+  if (!drawer) return;
+  [filesDrawer, keysDrawer].forEach((d) => d && d.classList.remove("open"));
+  drawer.classList.add("open");
+  scrim.classList.add("open");
+}
+function closeDrawers() {
+  [filesDrawer, keysDrawer].forEach((d) => d && d.classList.remove("open"));
+  scrim.classList.remove("open");
+}
+document.getElementById("open-files").addEventListener("click", () => openDrawer(filesDrawer));
+document.getElementById("close-files").addEventListener("click", closeDrawers);
+const openKeysBtn = document.getElementById("open-keys");
+if (openKeysBtn) openKeysBtn.addEventListener("click", () => openDrawer(keysDrawer));
+const closeKeysBtn = document.getElementById("close-keys");
+if (closeKeysBtn) closeKeysBtn.addEventListener("click", closeDrawers);
+scrim.addEventListener("click", closeDrawers);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawers(); });
+
+// ---- task ----
+let taskEditing = false;
+
+editTaskBtn.addEventListener("click", () => {
+  taskInput.value = taskText.dataset.raw || "";
+  taskEditing = true;
+  taskRow.hidden = true;
+  taskEdit.hidden = false;
+  taskInput.focus();
+});
+cancelTaskBtn.addEventListener("click", () => {
+  taskEditing = false;
+  taskEdit.hidden = true;
+  taskRow.hidden = false;
+});
+saveTaskBtn.addEventListener("click", async () => {
+  const value = taskInput.value;
+  const result = await postJson("/api/task", { task: value });
+  if (result.ok) {
+    taskEditing = false;
+    taskEdit.hidden = true;
+    taskRow.hidden = false;
+    renderTask(value); // don't wait for the next poll to show the saved text
+    flash(taskSavedNote, "saved.", false, 1500);
+  } else {
+    flash(taskSavedNote, `not saved: ${result.error}`, true);
+  }
+});
+
+function renderTask(task) {
+  if (taskEditing) return;
+  const trimmed = (task || "").trim();
+  taskText.dataset.raw = trimmed;
+  if (trimmed) {
+    taskText.textContent = trimmed;
+    taskText.classList.remove("empty");
+  } else {
+    taskText.textContent = "No task set yet.";
+    taskText.classList.add("empty");
+  }
+}
+
+// ---- API keys ----
 const KEYS_STORAGE_KEY = "agentbridge:keys";
 
 function loadStoredKeys() {
@@ -89,7 +138,6 @@ function loadStoredKeys() {
     return {};
   }
 }
-
 function saveStoredKeys(keys) {
   try {
     localStorage.setItem(KEYS_STORAGE_KEY, JSON.stringify(keys));
@@ -108,10 +156,11 @@ const authLoginLink = document.getElementById("auth-login-link");
 const authLogoutLink = document.getElementById("auth-logout-link");
 
 let isSignedIn = false;
+let keysLoadedFromServer = false;
 
-// Sign-out is a POST (so other sites can't trigger it with a plain link);
-// the link keeps its href for semantics, and this does the actual request.
 if (authLogoutLink) {
+  // Sign-out is a POST (so other sites can't trigger it with a plain link);
+  // the link keeps its href for semantics, and this does the actual request.
   authLogoutLink.addEventListener("click", async (e) => {
     e.preventDefault();
     const result = await postJson("/auth/logout", {});
@@ -119,7 +168,6 @@ if (authLogoutLink) {
     else authStatus.textContent = `Couldn't sign out: ${result.error}`;
   });
 }
-let keysLoadedFromServer = false;
 
 if (keyAnthropic && keyOpenai) {
   const stored = loadStoredKeys();
@@ -182,152 +230,195 @@ function currentCredentials() {
   return {};
 }
 
-function escapeHtml(s) {
-  // String(): ledger fields come from AI output, so never assume their type.
-  const text = s !== null && typeof s === "object" ? JSON.stringify(s) : String(s ?? "");
-  return text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
+// ---- diffs ----
+// Parses the unified diff text the backend builds with difflib.unified_diff:
+// "--- a/path" / "+++ b/path" file headers (skipped, the path is already
+// shown above), then one or more "@@ -oldStart,oldCount +newStart,newCount @@"
+// hunks of " " context / "-" removed / "+" added lines.
+function parseUnifiedDiff(diffText) {
+  const hunks = [];
+  let added = 0;
+  let removed = 0;
+  if (!diffText) return { hunks, added, removed };
+  let current = null;
+  let oldLine = 0;
+  let newLine = 0;
+  for (const line of diffText.split("\n")) {
+    if (line.startsWith("--- ") || line.startsWith("+++ ")) continue;
+    const hunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
+    if (hunk) {
+      oldLine = parseInt(hunk[1], 10);
+      newLine = parseInt(hunk[3], 10);
+      current = { rows: [] };
+      hunks.push(current);
+      continue;
+    }
+    if (!current) continue;
+    if (line.startsWith("+")) {
+      current.rows.push({ cls: "add", mk: "+", ln: newLine, code: line.slice(1) });
+      newLine += 1;
+      added += 1;
+    } else if (line.startsWith("-")) {
+      current.rows.push({ cls: "del", mk: "-", ln: oldLine, code: line.slice(1) });
+      oldLine += 1;
+      removed += 1;
+    } else if (line.startsWith(" ")) {
+      current.rows.push({ cls: "ctx", mk: "", ln: newLine, code: line.slice(1) });
+      oldLine += 1;
+      newLine += 1;
+    } else if (line.startsWith("\\")) {
+      current.rows.push({ cls: "ctx", mk: "", ln: null, code: line });
+    }
+  }
+  return { hunks, added, removed };
 }
 
-function renderDiff(diff) {
-  if (!diff) return "(no textual diff)";
-  return diff
-    .split("\n")
-    .map((line) => {
-      const esc = escapeHtml(line);
-      if (line.startsWith("+") && !line.startsWith("+++")) return `<span class="diff-add">${esc}</span>`;
-      if (line.startsWith("-") && !line.startsWith("---")) return `<span class="diff-del">${esc}</span>`;
-      return esc;
-    })
-    .join("\n");
+let diffCounter = 0;
+
+function renderDiffFile(file) {
+  const { hunks, added, removed } = parseUnifiedDiff(file.diff);
+  diffCounter += 1;
+  const tableId = `diff-${diffCounter}`;
+
+  let rows = "";
+  if (hunks.length === 0) {
+    rows = `<tr><td class="ln"></td><td class="mk"></td><td class="code empty-state">(no textual diff)</td></tr>`;
+  } else {
+    hunks.forEach((hunk, hi) => {
+      if (hi > 0) rows += `<tr class="hunk-sep"><td colspan="3">&#8943;</td></tr>`;
+      hunk.rows.forEach((r) => {
+        rows += `<tr class="${r.cls}"><td class="ln">${r.ln ?? ""}</td><td class="mk">${r.mk}</td><td class="code">${escapeHtml(r.code)}</td></tr>`;
+      });
+    });
+  }
+
+  const newTag = file.action === "created" ? `<span class="new-tag">new</span>` : "";
+  return `
+    <div class="diff-file">
+      <div class="diff-head" data-target="${tableId}">
+        <span class="path">${escapeHtml(file.path)}${newTag}</span>
+        <span class="diff-stat"><span class="add">+${added}</span> <span class="del">-${removed}</span></span>
+      </div>
+      <div class="diff-scroll"><table class="diff-table" id="${tableId}"><tbody>${rows}</tbody></table></div>
+    </div>
+  `;
 }
 
-function renderLedger(state) {
+function wireDiffHeads(scope) {
+  scope.querySelectorAll(".diff-head").forEach((head) => {
+    head.addEventListener("click", () => {
+      const scrollWrap = document.getElementById(head.dataset.target).closest(".diff-scroll");
+      scrollWrap.style.display = scrollWrap.style.display === "none" ? "" : "none";
+    });
+  });
+}
+
+// ---- timeline (ledger) ----
+function renderTimeline(state) {
   const entries = state.entries || [];
   if (entries.length === lastEntryCount) return;
 
+  turnBadge.textContent = `${entries.length} turn${entries.length === 1 ? "" : "s"}`;
+
   if (entries.length === 0) {
-    ledgerEntries.innerHTML = `<div class="empty-state">No turns yet. Set a task above and give an agent the mic.</div>`;
+    timeline.innerHTML = `<div class="empty-state">No turns yet. Set a task above and give an agent the mic.</div>`;
     lastEntryCount = 0;
     return;
   }
 
-  ledgerEntries.innerHTML = "";
-  [...entries].reverse().forEach((entry) => {
-    const div = document.createElement("div");
-    div.className = "entry";
-    div.dataset.provider = entry.provider;
+  timeline.innerHTML = entries
+    .map((entry) => {
+      const files = entry.files || [];
+      const filesHtml = files.length
+        ? files.map(renderDiffFile).join("")
+        : `<p class="no-files empty-state">No files touched.</p>`;
 
-    const files = (entry.files || [])
-      .map(
-        (f) =>
-          `<span class="file-chip" data-path="${escapeHtml(f.path)}">${escapeHtml(f.action)}: ${escapeHtml(f.path)}</span>`
-      )
-      .join("") || `<span class="empty-state">no files touched</span>`;
+      const eventHtml = entry.handoff
+        ? `<div class="event-line">
+             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+             requested review from <b>${escapeHtml(entry.handoff)}</b>
+           </div>`
+        : `<div class="event-line done">
+             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+             run complete, nothing queued
+           </div>`;
 
-    const emoji = PROVIDER_EMOJI[entry.provider] || "\u{1F916}";
+      return `
+        <article class="turn${entry.handoff ? "" : " done"}">
+          <span class="node"></span>
+          <div class="turn-meta">
+            <b>${escapeHtml(entry.agent)}</b><span class="sep">&middot;</span><span class="model">${escapeHtml(entry.provider)} / ${escapeHtml(entry.model)}</span>
+            <span class="id">#${escapeHtml(entry.id)} &middot; ${escapeHtml(entry.timestamp)}</span>
+          </div>
+          <div class="turn-body">
+            <p class="turn-message">${escapeHtml(entry.message)}</p>
+            ${filesHtml}
+          </div>
+          ${eventHtml}
+        </article>
+      `;
+    })
+    .join("");
 
-    div.innerHTML = `
-      <div class="entry-head">
-        <span>${emoji} <span class="entry-agent">${escapeHtml(entry.agent)}</span> · ${escapeHtml(entry.provider)}/${escapeHtml(entry.model)}</span>
-        <span>#${escapeHtml(entry.id)} · ${escapeHtml(entry.timestamp)}</span>
-      </div>
-      <div class="entry-message">${escapeHtml(entry.message)}</div>
-      <div class="entry-files">${files}</div>
-      ${entry.handoff ? `<div class="entry-head">handoff → <b>${escapeHtml(entry.handoff)}</b></div>` : ""}
-    `;
-
-    div.querySelectorAll(".file-chip").forEach((chip) => {
-      chip.addEventListener("click", () => {
-        const fileEntry = (entry.files || []).find((f) => f.path === chip.dataset.path);
-        fileView.textContent = "";
-        fileView.innerHTML = renderDiff(fileEntry ? fileEntry.diff : "");
-      });
-    });
-
-    ledgerEntries.appendChild(div);
-  });
-  // Only after a successful render, so a failure is retried next refresh
-  // instead of freezing the ledger.
+  wireDiffHeads(timeline);
   lastEntryCount = entries.length;
+  threadScroll.scrollTo({ top: threadScroll.scrollHeight, behavior: "auto" });
 }
 
+// ---- polling ----
 async function refresh() {
   try {
     const state = await api("/api/state");
     if (!state.ok) throw new Error(state.error);
-    if (!turnInFlight) statusDot.className = "dot ok";
+    if (pollFailed) {
+      pollFailed = false;
+      turnBadge.classList.remove("err");
+    }
     const banner = document.getElementById("ephemeral-banner");
     if (banner) banner.hidden = !state.ephemeral_storage;
 
-    if (!taskDirty) taskInput.value = state.task || "";
-    fileTree.textContent = state.file_tree || "(workspace is an empty canvas, or just empty)";
-    renderLedger(state);
+    renderTask(state.task);
+    document.getElementById("file-tree").textContent = state.file_tree || "(workspace is an empty canvas, or just empty)";
+    renderTimeline(state);
     await refreshAuthUI(state);
   } catch (e) {
-    if (!turnInFlight) statusDot.className = "dot err";
+    if (!turnInFlight) {
+      pollFailed = true;
+      turnBadge.textContent = "offline";
+      turnBadge.classList.add("err");
+    }
   }
 }
 
-taskInput.addEventListener("input", () => {
-  taskDirty = true;
-});
-
-saveTaskBtn.addEventListener("click", async () => {
-  const result = await postJson("/api/task", { task: taskInput.value });
-  if (result.ok) {
-    taskDirty = false;
-    flash(taskSavedNote, "saved.", false, 1500);
-  } else {
-    // taskDirty stays true so the next refresh doesn't overwrite the unsaved text.
-    flash(taskSavedNote, `not saved: ${result.error}`, true);
-  }
-});
-
-document.querySelectorAll(".agent-btn").forEach((btn) => {
+// ---- taking a turn ----
+document.querySelectorAll(".pick").forEach((btn) => {
   btn.addEventListener("click", async () => {
     if (turnInFlight) return;
     const agent = btn.dataset.agent || null;
     turnInFlight = true;
 
-    document.querySelectorAll(".agent-btn").forEach((b) => (b.disabled = true));
-    btn.classList.add("running");
-    statusDot.className = "dot busy";
-    turnStatus.className = "";
-
-    let lineIndex = 0;
+    document.querySelectorAll(".pick").forEach((b) => (b.disabled = true));
     const label = agent || "the next agent";
-    turnStatus.textContent = `${label} is ${THINKING_LINES[lineIndex]}`;
-    const rotator = setInterval(() => {
-      lineIndex = (lineIndex + 1) % THINKING_LINES.length;
-      turnStatus.textContent = `${label} is ${THINKING_LINES[lineIndex]}`;
-    }, 1400);
+    turnStatus.className = "composer-status";
+    turnStatus.textContent = `${label} is working...`;
 
     try {
       const data = await postJson("/api/turn", { agent, keys: currentCredentials() });
-      clearInterval(rotator);
       if (!data.ok) {
-        turnStatus.textContent = `nope: ${data.error}`;
-        turnStatus.className = "err";
+        turnStatus.textContent = `Not run: ${data.error}`;
+        turnStatus.className = "composer-status err";
       } else {
-        turnStatus.textContent = `turn #${data.entry.id} done — ${data.entry.agent} wrapped up.`;
-        turnStatus.className = "ok";
+        turnStatus.textContent = `Turn #${data.entry.id} done — ${data.entry.agent} wrapped up.`;
+        turnStatus.className = "composer-status ok";
         lastEntryCount = -1;
         await refresh();
       }
     } catch (e) {
-      clearInterval(rotator);
-      turnStatus.textContent = `something broke: ${e}`;
-      turnStatus.className = "err";
+      turnStatus.textContent = `Something broke: ${e}`;
+      turnStatus.className = "composer-status err";
     } finally {
       turnInFlight = false;
-      btn.classList.remove("running");
-      document.querySelectorAll(".agent-btn").forEach((b) => (b.disabled = false));
-      statusDot.className = "dot ok";
+      document.querySelectorAll(".pick").forEach((b) => (b.disabled = false));
     }
   });
 });
