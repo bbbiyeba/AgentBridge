@@ -897,28 +897,6 @@ export default function App() {
           <ContactForm />
           <div className="flex flex-col gap-3">
             <a
-              href="https://github.com/bbbiyeba"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-2 text-sm w-fit"
-              style={{ color: "var(--color-muted)", fontFamily: "var(--font-body)" }}
-              onMouseEnter={(e) => ((e.currentTarget as HTMLElement).style.color = "var(--color-text)")}
-              onMouseLeave={(e) => ((e.currentTarget as HTMLElement).style.color = "var(--color-muted)")}
-            >
-              <ArrowUpRight size={15} style={{ color: "var(--color-accent)" }} /> github.com/bbbiyeba
-            </a>
-            <a
-              href="https://www.linkedin.com/in/bryce-biyeba/"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-2 text-sm w-fit"
-              style={{ color: "var(--color-muted)", fontFamily: "var(--font-body)" }}
-              onMouseEnter={(e) => ((e.currentTarget as HTMLElement).style.color = "var(--color-text)")}
-              onMouseLeave={(e) => ((e.currentTarget as HTMLElement).style.color = "var(--color-muted)")}
-            >
-              <ArrowUpRight size={15} style={{ color: "var(--color-accent)" }} /> linkedin.com/in/bryce-biyeba
-            </a>
-            <a
               href="https://github.com/bbbiyeba/AgentBridge/issues"
               target="_blank"
               rel="noopener noreferrer"
