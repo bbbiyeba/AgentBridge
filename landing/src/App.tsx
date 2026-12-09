@@ -1,4 +1,4 @@
-import { Component, useState, useEffect, useRef, useSyncExternalStore } from "react";
+import { Component, useEffect, useRef, useState } from "react";
 import type { CSSProperties, FormEvent, ReactNode } from "react";
 import { Analytics } from "@vercel/analytics/react";
 import {
@@ -12,38 +12,12 @@ import {
   useIntegrations,
 } from "./integrations";
 import type { FigmaImage, GitHubStats } from "./integrations";
+import { AlertCircle, ArrowRight, ArrowUpRight, Calendar, Check, Close, Download, GitBranch, Menu, Star } from "./icons";
 
 const AGENTS = [
-  {
-    id: "claude",
-    name: "Claude",
-    vendor: "Anthropic",
-    model: "claude-sonnet-5",
-    color: "#6c6cff",
-    colorDim: "#6c6cff18",
-    icon: "◆",
-    status: "ready",
-  },
-  {
-    id: "gpt",
-    name: "ChatGPT",
-    vendor: "OpenAI",
-    model: "gpt-5",
-    color: "#3ddc84",
-    colorDim: "#3ddc8418",
-    icon: "●",
-    status: "ready",
-  },
-  {
-    id: "llama",
-    name: "Llama 3",
-    vendor: "Ollama · Local",
-    model: "llama3",
-    color: "#ff8c42",
-    colorDim: "#ff8c4218",
-    icon: "▲",
-    status: "ready",
-  },
+  { id: "claude", name: "Claude", vendor: "Anthropic", model: "claude-sonnet-5", color: "var(--color-claude)", mark: "◆" },
+  { id: "gpt", name: "ChatGPT", vendor: "OpenAI", model: "gpt-5", color: "var(--color-chatgpt)", mark: "●" },
+  { id: "llama", name: "Llama 3", vendor: "Ollama · Local", model: "llama3", color: "var(--color-llama)", mark: "▲" },
 ];
 
 const NAV_ITEMS = [
@@ -56,164 +30,137 @@ const NAV_ITEMS = [
 
 const FEATURES = [
   {
-    tag: "01 / orchestration",
     title: "Turn-based agent scheduling",
     body: "Define which agents run, in which order, and when they hand off. Agents read each other's output — no copy-pasting between tabs.",
   },
   {
-    tag: "02 / local-first",
     title: "Runs entirely on your machine",
     body: "No cloud orchestration layer. Your code never leaves your filesystem. Ollama models run air-gapped; remote models go direct to their APIs.",
   },
   {
-    tag: "03 / shared context",
     title: "One codebase, all agents",
     body: "Every agent reads and writes the same workspace/ directory and a shared mailboard.json ledger. Changes one agent makes are visible to the next immediately.",
   },
   {
-    tag: "04 / composable",
     title: "Mix models by task type",
     body: "Route architecture decisions to Claude, boilerplate to a fast local model, and code review to ChatGPT. Combine strengths across vendors.",
   },
 ];
 
-const LOG_LINES = [
-  { time: "09:14:02", agent: "claude", icon: "◆", color: "#6c6cff", text: "Analysing codebase structure..." },
-  { time: "09:14:05", agent: "claude", icon: "◆", color: "#6c6cff", text: "Found 3 components with prop-drilling issues" },
-  { time: "09:14:05", agent: "claude", icon: "◆", color: "#6c6cff", text: "Proposing context refactor in src/store.ts" },
-  { time: "09:14:07", agent: "system", icon: "→", color: "#8686b4", text: "Handing off to reviewer (ChatGPT)" },
-  { time: "09:14:08", agent: "gpt", icon: "●", color: "#3ddc84", text: "Reading src/store.ts..." },
-  { time: "09:14:10", agent: "gpt", icon: "●", color: "#3ddc84", text: "Writing UserContext, CartContext..." },
-  { time: "09:14:14", agent: "gpt", icon: "●", color: "#3ddc84", text: "Updated 7 files, set handoff to null" },
-  { time: "09:14:15", agent: "system", icon: "✓", color: "#3ddc84", text: "Turn complete" },
-];
-
-function TerminalLog() {
-  const [visible, setVisible] = useState(0);
-  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const containerRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    intervalRef.current = setInterval(() => {
-      setVisible((v) => {
-        if (v >= LOG_LINES.length) {
-          clearInterval(intervalRef.current!);
-          return v;
-        }
-        return v + 1;
-      });
-    }, 480);
-    return () => clearInterval(intervalRef.current!);
-  }, []);
-
-  useEffect(() => {
-    if (containerRef.current) {
-      containerRef.current.scrollTop = containerRef.current.scrollHeight;
-    }
-  }, [visible]);
-
+function FeatureList() {
   return (
-    <div
-      ref={containerRef}
-      className="rounded-xl overflow-hidden border"
-      style={{
-        background: "#0d0d14",
-        borderColor: "var(--color-border)",
-        fontFamily: "var(--font-mono)",
-        fontSize: 13,
-        height: 320,
-        overflowY: "auto",
-      }}
-    >
-      <div
-        className="flex items-center gap-2 px-4 py-3 border-b"
-        style={{ borderColor: "var(--color-border)", background: "#111118" }}
-      >
-        <div className="w-2.5 h-2.5 rounded-full" style={{ background: "#ff5c8d" }} />
-        <div className="w-2.5 h-2.5 rounded-full" style={{ background: "#ff8c42" }} />
-        <div className="w-2.5 h-2.5 rounded-full" style={{ background: "#3ddc84" }} />
-        <span className="ml-2" style={{ color: "var(--color-muted)", fontSize: 11 }}>
-          agentbridge · example turn
-        </span>
-      </div>
-      <div className="p-4 space-y-1.5">
-        {LOG_LINES.slice(0, visible).map((line, i) => (
-          <div key={i} className="flex items-start gap-3">
-            <span style={{ color: "var(--color-muted)", minWidth: 64, fontSize: 11 }}>{line.time}</span>
-            <span style={{ color: line.color, minWidth: 16, fontSize: 14 }}>{line.icon}</span>
-            <span style={{ color: "var(--color-text)", lineHeight: 1.5 }}>{line.text}</span>
+    <div style={{ borderTop: "1px solid var(--color-border)" }}>
+      {FEATURES.map((f, i) => (
+        <div
+          key={f.title}
+          className="grid gap-4 sm:gap-6 py-7 border-b"
+          style={{ borderColor: "var(--color-border)", gridTemplateColumns: "44px 1fr" }}
+        >
+          <span className="font-black" style={{ fontFamily: "var(--font-display)", color: "var(--color-accent)", fontSize: 15 }}>
+            {String(i + 1).padStart(2, "0")}
+          </span>
+          <div>
+            <h3 className="text-lg font-semibold mb-2" style={{ fontFamily: "var(--font-display)", color: "var(--color-text)" }}>
+              {f.title}
+            </h3>
+            <p className="text-sm leading-relaxed max-w-xl" style={{ color: "var(--color-muted)" }}>
+              {f.body}
+            </p>
           </div>
-        ))}
-        {visible < LOG_LINES.length && (
-          <div className="flex items-center gap-3">
-            <span style={{ color: "var(--color-muted)", minWidth: 64, fontSize: 11 }}></span>
-            <span
-              style={{
-                display: "inline-block",
-                width: 8,
-                height: 14,
-                background: "var(--color-accent)",
-                animation: "blink 1s steps(1) infinite",
-              }}
-            />
-          </div>
-        )}
-      </div>
-      <style>{`@keyframes blink { 0%,100%{opacity:1} 50%{opacity:0} }`}</style>
+        </div>
+      ))}
     </div>
   );
 }
 
-function AgentCard({ agent, active }: { agent: typeof AGENTS[0]; active: boolean }) {
+// The real agent roles from config.example.yaml (role prompts trimmed -- see
+// the repo for the full version). Shown as an actual figure instead of a
+// scripted, looping demo of a terminal that doesn't exist anywhere else.
+const CONFIG_AGENTS = [
+  { name: "architect", provider: "anthropic", model: "claude-sonnet-5" },
+  { name: "reviewer", provider: "openai", model: "gpt-5" },
+  { name: "tester", provider: "ollama", model: "llama3" },
+];
+
+function ConfigLine({ indent, k, v, dash }: { indent: number; k: string; v: string; dash?: boolean }) {
   return (
-    <div
-      className="rounded-xl p-5 border transition-all duration-300"
-      style={{
-        background: active ? agent.colorDim : "var(--color-surface)",
-        borderColor: active ? agent.color + "44" : "var(--color-border)",
-        transform: active ? "translateY(-2px)" : undefined,
-      }}
-    >
-      <div className="flex items-start justify-between mb-4">
-        <div className="flex items-center gap-3">
-          <span
-            className="w-9 h-9 rounded-lg flex items-center justify-center text-lg font-bold"
-            style={{ background: agent.colorDim, color: agent.color, fontFamily: "var(--font-mono)" }}
-          >
-            {agent.icon}
-          </span>
-          <div>
-            <div className="font-semibold text-sm" style={{ fontFamily: "var(--font-display)", color: "var(--color-text)" }}>
-              {agent.name}
-            </div>
-            <div className="text-xs" style={{ color: "var(--color-muted)" }}>{agent.vendor}</div>
-          </div>
-        </div>
+    <div style={{ paddingLeft: indent * 16 }}>
+      {dash && <span style={{ color: "var(--color-muted)" }}>- </span>}
+      <span style={{ color: "var(--color-accent)" }}>{k}</span>
+      <span style={{ color: "var(--color-muted)" }}>: </span>
+      <span>{v}</span>
+    </div>
+  );
+}
+
+function ConfigFigure() {
+  return (
+    <div>
+      <div style={{ border: "1px solid var(--color-border)" }}>
         <div
-          className="flex items-center gap-1.5 text-xs px-2 py-1 rounded-full"
-          style={{
-            background: active ? agent.color + "22" : "var(--color-surface-2)",
-            color: active ? agent.color : "var(--color-muted)",
-            fontFamily: "var(--font-mono)",
-          }}
+          className="flex items-center justify-between px-5 py-3 text-xs border-b"
+          style={{ borderColor: "var(--color-border)", color: "var(--color-muted)", fontFamily: "var(--font-mono)" }}
         >
-          <span
-            className="w-1.5 h-1.5 rounded-full"
-            style={{ background: active ? agent.color : "#8686b4" }}
-          />
-          {active ? "active" : "ready"}
+          <span>FIG. 1 — config.yaml</span>
+          <span>agentbridge</span>
+        </div>
+        <div className="p-5 text-xs leading-7 overflow-auto" style={{ fontFamily: "var(--font-mono)", color: "var(--color-text)" }}>
+          <div>agents:</div>
+          {CONFIG_AGENTS.map((a) => (
+            <div key={a.name}>
+              <ConfigLine indent={1} k="name" v={a.name} dash />
+              <ConfigLine indent={2} k="provider" v={a.provider} />
+              <ConfigLine indent={2} k="model" v={a.model} />
+            </div>
+          ))}
         </div>
       </div>
-      <div
-        className="text-xs px-2.5 py-1.5 rounded-md inline-block"
-        style={{
-          background: "var(--color-surface-2)",
-          color: "var(--color-muted)",
-          fontFamily: "var(--font-mono)",
-        }}
-      >
-        {agent.model}
+      <div className="mt-3 text-xs" style={{ fontFamily: "var(--font-mono)", color: "var(--color-muted)" }}>
+        real shape, trimmed — see config.example.yaml in the repo for role prompts
       </div>
+    </div>
+  );
+}
+
+// Every major section shares this anatomy: a numbered label running down
+// the left margin (hidden on mobile, where it moves inline above the
+// heading instead) and a hairline rule closing the section off.
+function Section({ index, label, id, children }: { index: string; label: string; id?: string; children: ReactNode }) {
+  return (
+    <section id={id} className="border-t" style={{ borderColor: "var(--color-border)" }}>
+      <div className="max-w-6xl mx-auto grid grid-cols-1 md:grid-cols-[72px_1fr]">
+        <div className="hidden md:flex items-start justify-center pt-20" style={{ borderRight: "1px solid var(--color-border)" }}>
+          <span
+            className="vertical-label text-[11px] uppercase whitespace-nowrap"
+            style={{ fontFamily: "var(--font-mono)", color: "var(--color-muted)", letterSpacing: "0.1em" }}
+          >
+            {index} — {label}
+          </span>
+        </div>
+        <div className="px-6 md:px-12 py-16 md:py-24">
+          <div
+            className="md:hidden text-[11px] uppercase mb-6"
+            style={{ fontFamily: "var(--font-mono)", color: "var(--color-muted)", letterSpacing: "0.1em" }}
+          >
+            {index} — {label}
+          </div>
+          {children}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function Heading({ title, aside }: { title: string; aside?: ReactNode }) {
+  return (
+    <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 mb-10 md:mb-12">
+      <h2
+        className="text-3xl md:text-4xl font-black tracking-tight"
+        style={{ fontFamily: "var(--font-display)", color: "var(--color-text)", letterSpacing: "-0.02em" }}
+      >
+        {title}
+      </h2>
+      {aside}
     </div>
   );
 }
@@ -314,7 +261,6 @@ function ContactForm() {
   const inputStyle: CSSProperties = {
     background: "var(--color-bg)",
     border: "1px solid var(--color-border)",
-    borderRadius: 10,
     padding: "10px 12px",
     color: "var(--color-text)",
     fontFamily: "var(--font-body)",
@@ -328,10 +274,11 @@ function ContactForm() {
         ref={sentRef}
         tabIndex={-1}
         role="status"
-        className="rounded-xl p-6 border text-sm outline-none"
-        style={{ borderColor: "var(--color-border)", background: "var(--color-surface)", color: "var(--color-text)" }}
+        className="p-6 border text-sm outline-none flex items-start gap-2.5"
+        style={{ borderColor: "var(--color-border)", color: "var(--color-text)" }}
       >
-        <span style={{ color: "var(--color-green)" }} aria-hidden="true">✓</span> Thanks — that's sent. I'll get back to you soon.
+        <Check size={16} style={{ color: "var(--color-success)", flexShrink: 0, marginTop: 2 }} />
+        <span>Thanks — that's sent. I'll get back to you soon.</span>
       </div>
     );
   }
@@ -358,10 +305,10 @@ function ContactForm() {
       <button
         type="submit"
         disabled={status === "sending"}
-        className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl font-medium text-sm transition-all duration-200 w-fit"
+        className="inline-flex items-center gap-2 px-5 py-2.5 font-semibold text-xs uppercase tracking-wider transition-opacity w-fit"
         style={{
-          background: "var(--color-accent-strong)",
-          color: "#fff",
+          background: "var(--color-text)",
+          color: "var(--color-bg)",
           fontFamily: "var(--font-display)",
           opacity: status === "sending" ? 0.6 : 1,
           cursor: status === "sending" ? "default" : "pointer",
@@ -371,7 +318,7 @@ function ContactForm() {
         {status === "sending" ? "Sending..." : "Send message"}
       </button>
       {status === "error" && (
-        <p className="text-xs" role="alert" style={{ color: "#f85149" }}>
+        <p className="text-xs" role="alert" style={{ color: "var(--color-error)" }}>
           {errorMessage}
         </p>
       )}
@@ -397,42 +344,28 @@ function DesignShowcase() {
   if (!enabled || (!images.length && !error)) return null;
 
   return (
-    <section id="design" className="border-t" style={{ borderColor: "var(--color-border)" }}>
-      <div className="max-w-6xl mx-auto px-6 md:px-12 py-20 md:py-28">
-        <div className="text-xs mb-3" style={{ fontFamily: "var(--font-mono)", color: "var(--color-accent)" }}>
-          design · live from figma
-        </div>
-        <h2
-          className="text-3xl md:text-4xl font-semibold tracking-tight mb-10"
-          style={{ fontFamily: "var(--font-display)", color: "var(--color-text)" }}
-        >
-          Designed in Figma
-        </h2>
-        {error ? (
-          <p className="text-sm" style={{ color: "var(--color-muted)" }}>
-            {error}
-          </p>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            {images.map((img) => (
-              <figure
-                key={img.id}
-                className="rounded-xl border overflow-hidden"
-                style={{ borderColor: "var(--color-border)", background: "var(--color-surface)" }}
+    <Section index="08" label="DESIGNED IN FIGMA" id="design">
+      <Heading title="Designed in Figma" />
+      {error ? (
+        <p className="text-sm" style={{ color: "var(--color-muted)" }}>
+          {error}
+        </p>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          {images.map((img) => (
+            <figure key={img.id} style={{ border: "1px solid var(--color-border)" }}>
+              <img src={img.url} alt={img.name} loading="lazy" className="w-full h-auto block" />
+              <figcaption
+                className="px-4 py-3 text-xs border-t"
+                style={{ borderColor: "var(--color-border)", color: "var(--color-muted)", fontFamily: "var(--font-mono)" }}
               >
-                <img src={img.url} alt={img.name} loading="lazy" className="w-full h-auto block" />
-                <figcaption
-                  className="px-4 py-3 text-xs border-t"
-                  style={{ borderColor: "var(--color-border)", color: "var(--color-muted)", fontFamily: "var(--font-mono)" }}
-                >
-                  {img.name}
-                </figcaption>
-              </figure>
-            ))}
-          </div>
-        )}
-      </div>
-    </section>
+                {img.name}
+              </figcaption>
+            </figure>
+          ))}
+        </div>
+      )}
+    </Section>
   );
 }
 
@@ -456,25 +389,6 @@ class OptionalSection extends Component<{ name: string; children: ReactNode }, {
 }
 
 const compact = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
-
-function SectionHeading({ eyebrow, title, aside }: { eyebrow: string; title: string; aside?: ReactNode }) {
-  return (
-    <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 mb-10">
-      <div>
-        <div className="text-xs mb-3" style={{ fontFamily: "var(--font-mono)", color: "var(--color-accent)" }}>
-          {eyebrow}
-        </div>
-        <h2
-          className="text-3xl md:text-4xl font-semibold tracking-tight"
-          style={{ fontFamily: "var(--font-display)", color: "var(--color-text)" }}
-        >
-          {title}
-        </h2>
-      </div>
-      {aside}
-    </div>
-  );
-}
 
 // Live GitHub stats via the backend's GitHub integration (cached ~10 min).
 // Renders nothing until that integration is configured and has loaded.
@@ -501,88 +415,94 @@ function GitHubSection() {
   ];
 
   return (
-    <section id="github" className="border-t" style={{ borderColor: "var(--color-border)" }}>
-      <div className="max-w-6xl mx-auto px-6 md:px-12 py-20 md:py-28">
-        <SectionHeading
-          eyebrow="open source · live from github"
-          title="Built in the open"
-          aside={
-            <a
-              href={stats.profile.html_url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-sm w-fit"
-              style={{ color: "var(--color-muted)", fontFamily: "var(--font-mono)" }}
-            >
-              github.com/{stats.profile.login} →
-            </a>
-          }
-        />
+    <Section index="07" label="BUILT IN THE OPEN" id="github">
+      <Heading
+        title="Built in the open"
+        aside={
+          <a
+            href={stats.profile.html_url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 text-sm w-fit"
+            style={{ color: "var(--color-muted)", fontFamily: "var(--font-mono)" }}
+          >
+            github.com/{stats.profile.login} <ArrowUpRight size={13} />
+          </a>
+        }
+      />
 
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-10">
-          {tiles.map((t) => (
-            <div
-              key={t.label}
-              className="rounded-xl border p-5"
-              style={{ borderColor: "var(--color-border)", background: "var(--color-surface)" }}
-            >
-              <div className="text-xs mb-2" style={{ color: "var(--color-muted)" }}>
-                {t.label}
-              </div>
-              <div
-                className="text-3xl font-semibold"
-                style={{ color: "var(--color-text)", fontFamily: "var(--font-body)" }}
-                title={t.value.toLocaleString()}
-              >
-                {compact.format(t.value)}
-              </div>
+      <div
+        className={`grid grid-cols-2 ${tiles.length > 3 ? "sm:grid-cols-4" : "sm:grid-cols-3"} mb-12`}
+        style={{ borderTop: "1px solid var(--color-border)" }}
+      >
+        {tiles.map((t, i) => (
+          <div
+            key={t.label}
+            className={`py-6 border-b sm:border-b-0 ${i > 0 ? "sm:pl-6" : ""} ${i < tiles.length - 1 ? "sm:pr-6 sm:border-r" : ""}`}
+            style={{ borderColor: "var(--color-border)" }}
+          >
+            <div className="text-xs mb-2" style={{ color: "var(--color-muted)" }}>
+              {t.label}
             </div>
-          ))}
-        </div>
-
-        {stats.languages.length > 0 && (
-          <p className="text-sm mb-8" style={{ color: "var(--color-muted)" }}>
-            Most used:{" "}
-            {stats.languages.map((l, i) => (
-              <span key={l.name}>
-                {i > 0 && " · "}
-                <span style={{ color: "var(--color-text)" }}>{l.name}</span> ({l.repos} {l.repos === 1 ? "repo" : "repos"})
-              </span>
-            ))}
-          </p>
-        )}
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {stats.featured.map((r) => (
-            <a
-              key={r.name}
-              href={r.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="rounded-xl border p-5 flex flex-col gap-2 transition-colors"
-              style={{ borderColor: "var(--color-border)", background: "var(--color-surface)" }}
-              onMouseEnter={(e) => ((e.currentTarget as HTMLElement).style.borderColor = "var(--color-border-bright)")}
-              onMouseLeave={(e) => ((e.currentTarget as HTMLElement).style.borderColor = "var(--color-border)")}
+            <div
+              className="text-3xl font-black"
+              style={{ color: "var(--color-text)", fontFamily: "var(--font-display)" }}
+              title={t.value.toLocaleString()}
             >
-              <div className="text-sm font-semibold" style={{ color: "var(--color-text)", fontFamily: "var(--font-mono)" }}>
-                {r.name}
-              </div>
-              {r.description && (
-                <div className="text-sm leading-relaxed" style={{ color: "var(--color-muted)" }}>
-                  {r.description}
-                </div>
-              )}
-              <div className="text-xs flex gap-4 mt-auto pt-2" style={{ color: "var(--color-muted)", fontFamily: "var(--font-mono)" }}>
-                {r.language && <span>{r.language}</span>}
-                <span>★ {compact.format(r.stars)}</span>
-                {r.forks > 0 && <span>⑂ {compact.format(r.forks)}</span>}
-                {r.pushed_at && <span>updated {new Date(r.pushed_at).toLocaleDateString(undefined, { month: "short", year: "numeric" })}</span>}
-              </div>
-            </a>
-          ))}
-        </div>
+              {compact.format(t.value)}
+            </div>
+          </div>
+        ))}
       </div>
-    </section>
+
+      {stats.languages.length > 0 && (
+        <p className="text-sm mb-10" style={{ color: "var(--color-muted)" }}>
+          Most used:{" "}
+          {stats.languages.map((l, i) => (
+            <span key={l.name}>
+              {i > 0 && " · "}
+              <span style={{ color: "var(--color-text)" }}>{l.name}</span> ({l.repos} {l.repos === 1 ? "repo" : "repos"})
+            </span>
+          ))}
+        </p>
+      )}
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {stats.featured.map((r) => (
+          <a
+            key={r.name}
+            href={r.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="border p-5 flex flex-col gap-2 transition-colors"
+            style={{ borderColor: "var(--color-border)" }}
+            onMouseEnter={(e) => ((e.currentTarget as HTMLElement).style.borderColor = "var(--color-border-bright)")}
+            onMouseLeave={(e) => ((e.currentTarget as HTMLElement).style.borderColor = "var(--color-border)")}
+          >
+            <div className="text-sm font-semibold" style={{ color: "var(--color-text)", fontFamily: "var(--font-mono)" }}>
+              {r.name}
+            </div>
+            {r.description && (
+              <div className="text-sm leading-relaxed" style={{ color: "var(--color-muted)" }}>
+                {r.description}
+              </div>
+            )}
+            <div className="text-xs flex items-center gap-4 mt-auto pt-2" style={{ color: "var(--color-muted)", fontFamily: "var(--font-mono)" }}>
+              {r.language && <span>{r.language}</span>}
+              <span className="inline-flex items-center gap-1">
+                <Star size={12} /> {compact.format(r.stars)}
+              </span>
+              {r.forks > 0 && (
+                <span className="inline-flex items-center gap-1">
+                  <GitBranch size={12} /> {compact.format(r.forks)}
+                </span>
+              )}
+              {r.pushed_at && <span>updated {new Date(r.pushed_at).toLocaleDateString(undefined, { month: "short", year: "numeric" })}</span>}
+            </div>
+          </a>
+        ))}
+      </div>
+    </Section>
   );
 }
 
@@ -592,30 +512,25 @@ function BookingSection() {
   const url = useIntegrations()?.calendly?.url;
   if (!url) return null;
   return (
-    <section id="book" className="border-t" style={{ borderColor: "var(--color-border)" }}>
-      <div className="max-w-6xl mx-auto px-6 md:px-12 py-20 md:py-28">
-        <SectionHeading eyebrow="book a time" title="Grab a slot on my calendar" />
-        <div
-          className="rounded-xl border overflow-hidden"
-          style={{ borderColor: "var(--color-border)", background: "var(--color-surface)" }}
-        >
-          <iframe
-            src={calendlyEmbedUrl(url)}
-            title="Book a meeting on Calendly"
-            loading="lazy"
-            className="w-full block"
-            style={{ height: 720, border: "none" }}
-          />
-        </div>
-        <p className="text-xs mt-3" style={{ color: "var(--color-muted)" }}>
-          Calendar not loading?{" "}
-          <a href={url} target="_blank" rel="noopener noreferrer" style={{ color: "var(--color-text)" }}>
-            Open it on Calendly
-          </a>
-          .
-        </p>
+    <Section index="06" label="BOOK A CALL" id="book">
+      <Heading title="Grab a slot on my calendar" />
+      <div style={{ border: "1px solid var(--color-border)" }}>
+        <iframe
+          src={calendlyEmbedUrl(url)}
+          title="Book a meeting on Calendly"
+          loading="lazy"
+          className="w-full block"
+          style={{ height: 720, border: "none" }}
+        />
       </div>
-    </section>
+      <p className="text-xs mt-3" style={{ color: "var(--color-muted)" }}>
+        Calendar not loading?{" "}
+        <a href={url} target="_blank" rel="noopener noreferrer" style={{ color: "var(--color-text)" }}>
+          Open it on Calendly
+        </a>
+        .
+      </p>
+    </Section>
   );
 }
 
@@ -629,7 +544,7 @@ function BookingLink() {
       onMouseEnter={(e) => ((e.currentTarget as HTMLElement).style.color = "var(--color-text)")}
       onMouseLeave={(e) => ((e.currentTarget as HTMLElement).style.color = "var(--color-muted)")}
     >
-      <span style={{ color: "var(--color-accent)" }}>◷</span> Book a call
+      <Calendar size={15} style={{ color: "var(--color-accent)" }} /> Book a call
     </a>
   );
 }
@@ -649,75 +564,63 @@ function ResumeLink() {
       onMouseEnter={(e) => ((e.currentTarget as HTMLElement).style.color = "var(--color-text)")}
       onMouseLeave={(e) => ((e.currentTarget as HTMLElement).style.color = "var(--color-muted)")}
     >
-      <span style={{ color: "var(--color-accent)" }}>↓</span> Resume
+      <Download size={15} style={{ color: "var(--color-accent)" }} /> Resume
     </a>
   );
 }
 
-// One shared rotation drives the hero pills and the agent roster. It lives
-// outside React state so each tick re-renders only those two components,
-// not the whole page every 2.2 seconds.
-const agentRotation = (() => {
-  let index = 0;
-  const listeners = new Set<() => void>();
-  let timer: ReturnType<typeof setInterval> | null = null;
-  return {
-    subscribe(listener: () => void) {
-      listeners.add(listener);
-      timer ??= setInterval(() => {
-        index = (index + 1) % AGENTS.length;
-        listeners.forEach((l) => l());
-      }, 2200);
-      return () => {
-        listeners.delete(listener);
-        if (listeners.size === 0 && timer) {
-          clearInterval(timer);
-          timer = null;
-        }
-      };
-    },
-    get: () => index,
-  };
-})();
-
-function useActiveAgent() {
-  return useSyncExternalStore(agentRotation.subscribe, agentRotation.get, agentRotation.get);
-}
-
-function AgentPills() {
-  const activeAgent = useActiveAgent();
-  return (
-    <div className="flex flex-wrap gap-3 mt-16">
-      {AGENTS.map((a, i) => (
-        <div
-          key={a.id}
-          className="flex items-center gap-2 px-3 py-2 rounded-xl border text-xs transition-all duration-300"
-          style={{
-            fontFamily: "var(--font-mono)",
-            background: activeAgent === i ? a.colorDim : "var(--color-surface)",
-            borderColor: activeAgent === i ? a.color + "66" : "var(--color-border)",
-            color: activeAgent === i ? a.color : "var(--color-muted)",
-          }}
-        >
-          <span>{a.icon}</span>
-          <span>{a.name}</span>
-          <span
-            className="w-1.5 h-1.5 rounded-full"
-            style={{ background: activeAgent === i ? a.color : "#3a3a50" }}
-          />
-        </div>
-      ))}
-    </div>
-  );
-}
-
+// Rotates which agent reads as "active" every 2.2s -- a small sign of life,
+// not a demo. Off entirely under prefers-reduced-motion, in which case the
+// roster just lists all three with no highlight.
 function AgentRoster() {
-  const activeAgent = useActiveAgent();
+  const [active, setActive] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    setActive(0);
+    const id = setInterval(() => setActive((a) => ((a ?? 0) + 1) % AGENTS.length), 2200);
+    return () => clearInterval(id);
+  }, []);
+
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-      {AGENTS.map((agent, i) => (
-        <AgentCard key={agent.id} agent={agent} active={activeAgent === i} />
-      ))}
+    <div style={{ borderTop: "1px solid var(--color-border)" }}>
+      {AGENTS.map((agent, i) => {
+        const isActive = active === i;
+        return (
+          <div
+            key={agent.id}
+            className="flex items-center justify-between gap-6 py-5 border-b transition-colors duration-300"
+            style={{
+              borderColor: "var(--color-border)",
+              borderLeft: `2px solid ${isActive ? agent.color : "transparent"}`,
+              paddingLeft: isActive ? 18 : 20,
+            }}
+          >
+            <div className="flex items-center gap-4">
+              <span style={{ fontFamily: "var(--font-mono)", color: agent.color, fontSize: 16 }}>{agent.mark}</span>
+              <div>
+                <div className="font-semibold text-sm" style={{ fontFamily: "var(--font-display)", color: "var(--color-text)" }}>
+                  {agent.name}
+                </div>
+                <div className="text-xs mt-0.5" style={{ color: "var(--color-muted)" }}>
+                  {agent.vendor}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-4">
+              <span className="text-xs" style={{ fontFamily: "var(--font-mono)", color: "var(--color-muted)" }}>
+                {agent.model}
+              </span>
+              <span
+                className="text-xs hidden sm:inline"
+                style={{ fontFamily: "var(--font-mono)", color: isActive ? agent.color : "var(--color-border-bright)" }}
+              >
+                {isActive ? "active" : "ready"}
+              </span>
+            </div>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -730,20 +633,14 @@ export default function App() {
       {/* Nav */}
       <nav
         className="sticky top-0 z-50 flex items-center justify-between px-6 md:px-12 py-4 border-b"
-        style={{
-          background: "var(--color-bg)",
-          borderColor: "var(--color-border)",
-          backdropFilter: "blur(12px)",
-        }}
+        style={{ background: "var(--color-bg)", borderColor: "var(--color-border)" }}
       >
         <div className="flex items-center gap-2.5">
-          <div
-            className="w-7 h-7 rounded-md flex items-center justify-center text-sm font-bold"
-            style={{ background: "var(--color-accent-strong)", color: "#fff", fontFamily: "var(--font-mono)" }}
+          <div style={{ width: 14, height: 14, background: "var(--color-accent)", clipPath: "polygon(50% 0, 100% 100%, 0 100%)" }} />
+          <span
+            className="font-black text-sm"
+            style={{ fontFamily: "var(--font-display)", color: "var(--color-text)", letterSpacing: "0.01em" }}
           >
-            A
-          </div>
-          <span className="font-semibold text-sm tracking-tight" style={{ fontFamily: "var(--font-display)", color: "var(--color-text)" }}>
             AgentBridge
           </span>
         </div>
@@ -755,8 +652,8 @@ export default function App() {
               href={item.href}
               target={item.external ? "_blank" : undefined}
               rel={item.external ? "noopener noreferrer" : undefined}
-              className="text-sm transition-colors duration-200"
-              style={{ color: "var(--color-muted)" }}
+              className="text-xs uppercase transition-colors duration-200"
+              style={{ color: "var(--color-muted)", fontFamily: "var(--font-body)", letterSpacing: "0.08em" }}
               onMouseEnter={(e) => ((e.target as HTMLElement).style.color = "var(--color-text)")}
               onMouseLeave={(e) => ((e.target as HTMLElement).style.color = "var(--color-muted)")}
             >
@@ -770,25 +667,20 @@ export default function App() {
             href="https://github.com/bbbiyeba/AgentBridge"
             target="_blank"
             rel="noopener noreferrer"
-            className="hidden md:inline-flex items-center gap-2 text-sm px-3 py-1.5 rounded-lg border transition-colors"
-            style={{
-              fontFamily: "var(--font-mono)",
-              color: "var(--color-muted)",
-              borderColor: "var(--color-border)",
-              fontSize: 12,
-            }}
+            className="hidden md:inline-flex items-center gap-1.5 text-xs uppercase px-3 py-1.5 border transition-colors"
+            style={{ fontFamily: "var(--font-mono)", color: "var(--color-muted)", borderColor: "var(--color-border)", letterSpacing: "0.06em" }}
           >
-            ★ GitHub
+            GitHub <ArrowUpRight size={12} />
           </a>
           <button
             className="md:hidden"
             onClick={() => setMenuOpen(!menuOpen)}
-            style={{ color: "var(--color-muted)" }}
+            style={{ color: "var(--color-text)" }}
             aria-label={menuOpen ? "Close menu" : "Open menu"}
             aria-expanded={menuOpen}
             aria-controls="mobile-menu"
           >
-            <span aria-hidden="true">{menuOpen ? "✕" : "☰"}</span>
+            {menuOpen ? <Close size={20} /> : <Menu size={20} />}
           </button>
         </div>
       </nav>
@@ -805,8 +697,8 @@ export default function App() {
               href={item.href}
               target={item.external ? "_blank" : undefined}
               rel={item.external ? "noopener noreferrer" : undefined}
-              className="text-sm"
-              style={{ color: "var(--color-muted)" }}
+              className="text-sm uppercase"
+              style={{ color: "var(--color-muted)", letterSpacing: "0.06em" }}
               onClick={() => setMenuOpen(false)}
             >
               {item.label}
@@ -816,371 +708,236 @@ export default function App() {
       )}
 
       {/* Hero */}
-      <section className="relative overflow-hidden">
-        {/* Grid lines */}
-        <div
-          className="absolute inset-0 pointer-events-none"
-          style={{
-            backgroundImage:
-              "linear-gradient(var(--color-border) 1px, transparent 1px), linear-gradient(90deg, var(--color-border) 1px, transparent 1px)",
-            backgroundSize: "80px 80px",
-            opacity: 0.35,
-          }}
-        />
-        <div
-          className="absolute inset-0 pointer-events-none"
-          style={{
-            background:
-              "radial-gradient(ellipse 70% 60% at 50% 0%, #6c6cff14 0%, transparent 70%)",
-          }}
-        />
-
-        <div className="relative max-w-6xl mx-auto px-6 md:px-12 pt-24 pb-20 md:pt-36 md:pb-28">
+      <header className="border-b" style={{ borderColor: "var(--color-border)" }}>
+        <div className="max-w-6xl mx-auto grid grid-cols-1 md:grid-cols-[72px_1fr] pt-16 md:pt-24 pb-14 md:pb-20 px-6 md:px-12">
+          <div className="hidden md:block text-xs" style={{ fontFamily: "var(--font-mono)", color: "var(--color-muted)" }}>
+            N°1
+          </div>
           <div className="max-w-3xl">
             <div
-              className="inline-flex items-center gap-2 text-xs px-3 py-1.5 rounded-full border mb-8"
-              style={{
-                fontFamily: "var(--font-mono)",
-                color: "var(--color-accent)",
-                borderColor: "var(--color-accent)" + "44",
-                background: "var(--color-accent-dim)",
-              }}
+              className="inline-flex items-center gap-2.5 text-xs mb-7 uppercase"
+              style={{ fontFamily: "var(--font-mono)", color: "var(--color-muted)", letterSpacing: "0.1em" }}
             >
-              <span className="w-1.5 h-1.5 rounded-full" style={{ background: "var(--color-accent)" }} />
+              <span style={{ width: 14, height: 1, background: "var(--color-accent)" }} />
               Local-first multi-agent orchestration
             </div>
 
             <h1
-              className="text-4xl md:text-6xl lg:text-7xl font-semibold leading-tight tracking-tight mb-6"
-              style={{ fontFamily: "var(--font-display)", color: "var(--color-text)" }}
+              className="text-4xl md:text-6xl lg:text-7xl font-black leading-[0.98] mb-6"
+              style={{ fontFamily: "var(--font-display)", color: "var(--color-text)", letterSpacing: "-0.025em" }}
             >
               Multiple AI agents.
               <br />
               <span style={{ color: "var(--color-accent)" }}>One codebase.</span>
             </h1>
 
-            <p
-              className="text-base md:text-lg leading-relaxed mb-10 max-w-xl"
-              style={{ color: "var(--color-muted)", fontFamily: "var(--font-body)" }}
-            >
+            <p className="text-base md:text-lg leading-relaxed mb-9 max-w-xl" style={{ color: "var(--color-muted)" }}>
               Claude, ChatGPT, and local Ollama models take turns working on your project — reading each other's changes, no copy-pasting. Runs entirely on your machine.
             </p>
 
-            <div className="flex flex-wrap items-center gap-4">
+            <div className="inline-flex border w-fit" style={{ borderColor: "var(--color-border)" }}>
               <a
                 href="https://agent-bridge-one.vercel.app/app"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl font-medium text-sm transition-all duration-200"
+                className="inline-flex items-center gap-2 px-5 md:px-6 py-3 text-xs md:text-sm font-semibold uppercase border-r transition-opacity"
                 style={{
-                  background: "var(--color-accent-strong)",
-                  color: "#fff",
+                  background: "var(--color-text)",
+                  color: "var(--color-bg)",
                   fontFamily: "var(--font-display)",
+                  borderColor: "var(--color-border)",
+                  letterSpacing: "0.05em",
                 }}
-                onMouseEnter={(e) => ((e.currentTarget as HTMLElement).style.opacity = "0.9")}
+                onMouseEnter={(e) => ((e.currentTarget as HTMLElement).style.opacity = "0.88")}
                 onMouseLeave={(e) => ((e.currentTarget as HTMLElement).style.opacity = "1")}
               >
-                See it in action
-                <span>→</span>
+                See it in action <ArrowRight size={14} />
               </a>
               <a
                 href="https://github.com/bbbiyeba/AgentBridge#readme"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl font-medium text-sm border transition-all duration-200"
-                style={{
-                  borderColor: "var(--color-border-bright)",
-                  color: "var(--color-muted)",
-                  fontFamily: "var(--font-display)",
-                }}
-                onMouseEnter={(e) => {
-                  (e.currentTarget as HTMLElement).style.borderColor = "var(--color-text)";
-                  (e.currentTarget as HTMLElement).style.color = "var(--color-text)";
-                }}
-                onMouseLeave={(e) => {
-                  (e.currentTarget as HTMLElement).style.borderColor = "var(--color-border-bright)";
-                  (e.currentTarget as HTMLElement).style.color = "var(--color-muted)";
-                }}
+                className="inline-flex items-center gap-2 px-5 md:px-6 py-3 text-xs md:text-sm font-semibold uppercase transition-colors"
+                style={{ color: "var(--color-muted)", fontFamily: "var(--font-display)", letterSpacing: "0.05em" }}
+                onMouseEnter={(e) => ((e.currentTarget as HTMLElement).style.color = "var(--color-text)")}
+                onMouseLeave={(e) => ((e.currentTarget as HTMLElement).style.color = "var(--color-muted)")}
               >
                 Read the docs
               </a>
             </div>
           </div>
-
-          <AgentPills />
         </div>
-      </section>
+
+        <div
+          className="max-w-6xl mx-auto grid grid-cols-1 sm:grid-cols-3 px-6 md:px-12"
+          style={{ borderTop: "1px solid var(--color-border)" }}
+        >
+          {AGENTS.map((a, i) => (
+            <div
+              key={a.id}
+              className={`py-5 border-b sm:border-b-0 ${i > 0 ? "sm:pl-6" : ""} ${i < AGENTS.length - 1 ? "sm:pr-6 sm:border-r" : ""}`}
+              style={{ borderColor: "var(--color-border)" }}
+            >
+              <div className="text-xs uppercase" style={{ color: "var(--color-muted)", fontFamily: "var(--font-mono)", letterSpacing: "0.1em" }}>
+                {a.name}
+              </div>
+              <div className="text-sm mt-1.5" style={{ fontFamily: "var(--font-mono)", color: "var(--color-text)" }}>
+                {a.model}
+              </div>
+            </div>
+          ))}
+        </div>
+      </header>
 
       {/* Features */}
-      <section id="features" className="border-t" style={{ borderColor: "var(--color-border)" }}>
-        <div className="max-w-6xl mx-auto px-6 md:px-12 py-20 md:py-28">
-          <div className="grid md:grid-cols-2 gap-px" style={{ background: "var(--color-border)" }}>
-            {FEATURES.map((f, i) => (
-              <div
-                key={i}
-                className="p-8 md:p-10 transition-colors duration-200"
-                style={{ background: "var(--color-bg)" }}
-                onMouseEnter={(e) => ((e.currentTarget as HTMLElement).style.background = "var(--color-surface)")}
-                onMouseLeave={(e) => ((e.currentTarget as HTMLElement).style.background = "var(--color-bg)")}
-              >
-                <div
-                  className="text-xs mb-5"
-                  style={{ fontFamily: "var(--font-mono)", color: "var(--color-accent)" }}
-                >
-                  {f.tag}
-                </div>
-                <h3
-                  className="text-xl font-semibold mb-3 leading-tight"
-                  style={{ fontFamily: "var(--font-display)", color: "var(--color-text)" }}
-                >
-                  {f.title}
-                </h3>
-                <p className="text-sm leading-relaxed" style={{ color: "var(--color-muted)" }}>
-                  {f.body}
-                </p>
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>
+      <Section index="01" label="WHAT IT DOES" id="features">
+        <Heading title="Four ideas, one tool" />
+        <FeatureList />
+      </Section>
 
       {/* Agents roster */}
-      <section id="agents" className="border-t" style={{ borderColor: "var(--color-border)" }}>
-        <div className="max-w-6xl mx-auto px-6 md:px-12 py-20 md:py-28">
-          <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 mb-12">
-            <div>
-              <div
-                className="text-xs mb-3"
-                style={{ fontFamily: "var(--font-mono)", color: "var(--color-accent)" }}
-              >
-                connected agents
-              </div>
-              <h2
-                className="text-3xl md:text-4xl font-semibold tracking-tight"
-                style={{ fontFamily: "var(--font-display)", color: "var(--color-text)" }}
-              >
-                Mix any model, any vendor
-              </h2>
-            </div>
+      <Section index="02" label="CONNECTED AGENTS" id="agents">
+        <Heading
+          title="Mix any model, any vendor"
+          aside={
             <p className="text-sm max-w-xs leading-relaxed" style={{ color: "var(--color-muted)" }}>
               Connect Claude, ChatGPT, or any Ollama model. Add an agent by naming it, its provider, and a model in config.yaml.
             </p>
-          </div>
+          }
+        />
+        <AgentRoster />
+      </Section>
 
-          <AgentRoster />
-        </div>
-      </section>
-
-      {/* Workflow demo */}
-      <section id="workflow" className="border-t" style={{ borderColor: "var(--color-border)" }}>
-        <div className="max-w-6xl mx-auto px-6 md:px-12 py-20 md:py-28">
-          <div className="grid md:grid-cols-2 gap-12 md:gap-20 items-center">
-            <div>
-              <div
-                className="text-xs mb-3"
-                style={{ fontFamily: "var(--font-mono)", color: "var(--color-accent)" }}
-              >
-                live pipeline
-              </div>
-              <h2
-                className="text-3xl md:text-4xl font-semibold tracking-tight mb-5"
-                style={{ fontFamily: "var(--font-display)", color: "var(--color-text)" }}
-              >
-                Watch agents hand off in real time
-              </h2>
-              <p className="text-sm leading-relaxed mb-8" style={{ color: "var(--color-muted)" }}>
-                Define a pipeline in a single YAML file. AgentBridge drives each agent in sequence, passing working directory state and the prior agent's output as context. No wrappers, no abstractions — just your code and the models.
-              </p>
-
-              <div className="space-y-3">
-                {[
-                  { step: "01", label: "Write config.yaml", detail: "Define each agent's name, provider, model, and role prompt" },
-                  { step: "02", label: "Run python -m agentbridge run", detail: "Runs each agent in turn against your workspace" },
-                  { step: "03", label: "Review the diff", detail: "Each agent's changes committed atomically" },
-                ].map((s) => (
-                  <div
-                    key={s.step}
-                    className="flex items-start gap-4 p-4 rounded-xl border"
-                    style={{ borderColor: "var(--color-border)", background: "var(--color-surface)" }}
-                  >
-                    <span
-                      className="text-xs pt-0.5"
-                      style={{ fontFamily: "var(--font-mono)", color: "var(--color-accent)" }}
-                    >
-                      {s.step}
-                    </span>
-                    <div>
-                      <div
-                        className="text-sm font-medium mb-0.5"
-                        style={{ fontFamily: "var(--font-display)", color: "var(--color-text)" }}
-                      >
-                        {s.label}
-                      </div>
-                      <div className="text-xs" style={{ color: "var(--color-muted)" }}>{s.detail}</div>
+      {/* Workflow */}
+      <Section index="03" label="THE PIPELINE" id="workflow">
+        <Heading title="One YAML file, one pipeline" />
+        <div className="grid md:grid-cols-2 gap-12 md:gap-16 items-start">
+          <div>
+            <p className="text-sm leading-relaxed mb-8" style={{ color: "var(--color-muted)" }}>
+              Define a pipeline in a single YAML file. AgentBridge drives each agent in sequence, passing working directory state and the prior agent's output as context. No wrappers, no abstractions — just your code and the models.
+            </p>
+            <div style={{ borderTop: "1px solid var(--color-border)" }}>
+              {[
+                { step: "01", label: "Write config.yaml", detail: "Define each agent's name, provider, model, and role prompt" },
+                { step: "02", label: "Run python -m agentbridge run", detail: "Runs each agent in turn against your workspace" },
+                { step: "03", label: "Review the diff", detail: "Each agent's changes committed atomically" },
+              ].map((s) => (
+                <div key={s.step} className="flex items-start gap-4 py-5 border-b" style={{ borderColor: "var(--color-border)" }}>
+                  <span className="text-xs pt-0.5" style={{ fontFamily: "var(--font-mono)", color: "var(--color-accent)" }}>
+                    {s.step}
+                  </span>
+                  <div>
+                    <div className="text-sm font-medium mb-0.5" style={{ fontFamily: "var(--font-display)", color: "var(--color-text)" }}>
+                      {s.label}
+                    </div>
+                    <div className="text-xs" style={{ color: "var(--color-muted)" }}>
+                      {s.detail}
                     </div>
                   </div>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <TerminalLog />
-              <div
-                className="mt-3 text-xs px-2"
-                style={{ fontFamily: "var(--font-mono)", color: "var(--color-muted)" }}
-              >
-                illustrative example — not live data
-              </div>
+                </div>
+              ))}
             </div>
           </div>
+
+          <ConfigFigure />
         </div>
-      </section>
+      </Section>
 
       {/* CTA */}
-      <section className="border-t" style={{ borderColor: "var(--color-border)" }}>
-        <div className="max-w-6xl mx-auto px-6 md:px-12 py-20 md:py-28">
+      <Section index="04" label="GET STARTED">
+        <Heading title="Start orchestrating in minutes" />
+        <div className="p-8 md:p-12" style={{ border: "1px solid var(--color-border)" }}>
+          <p className="text-sm leading-relaxed mb-8 max-w-xl" style={{ color: "var(--color-muted)" }}>
+            Needs Python 3.11+. Bring your own Anthropic/OpenAI keys, or use Ollama with no keys at all.
+          </p>
+
           <div
-            className="rounded-2xl p-10 md:p-16 relative overflow-hidden"
-            style={{ background: "var(--color-surface)" }}
+            className="flex flex-col gap-1.5 px-5 py-3.5 mb-8 w-fit"
+            style={{ background: "var(--color-bg)", border: "1px solid var(--color-border)", fontFamily: "var(--font-mono)", fontSize: 13 }}
           >
-            <div
-              className="absolute inset-0 pointer-events-none"
-              style={{
-                background: "radial-gradient(ellipse 60% 80% at 100% 50%, #6c6cff0d 0%, transparent 70%)",
-              }}
-            />
-            <div className="relative max-w-xl">
-              <h2
-                className="text-3xl md:text-4xl font-semibold tracking-tight mb-4"
-                style={{ fontFamily: "var(--font-display)", color: "var(--color-text)" }}
-              >
-                Start orchestrating in minutes
-              </h2>
-              <p className="text-sm leading-relaxed mb-8" style={{ color: "var(--color-muted)" }}>
-                Needs Python 3.11+. Bring your own Anthropic/OpenAI keys, or use Ollama with no keys at all.
-              </p>
+            <div><span style={{ color: "var(--color-accent)" }}>$</span> <span style={{ color: "var(--color-text)" }}>git clone https://github.com/bbbiyeba/AgentBridge.git</span></div>
+            <div><span style={{ color: "var(--color-accent)" }}>$</span> <span style={{ color: "var(--color-text)" }}>pip install -r requirements.txt</span></div>
+            <div><span style={{ color: "var(--color-accent)" }}>$</span> <span style={{ color: "var(--color-text)" }}>python -m agentbridge web</span></div>
+          </div>
 
-              <div
-                className="flex flex-col gap-1.5 px-5 py-3.5 rounded-xl border mb-6 w-fit"
-                style={{
-                  background: "var(--color-bg)",
-                  borderColor: "var(--color-border-bright)",
-                  fontFamily: "var(--font-mono)",
-                  fontSize: 13,
-                }}
-              >
-                <div><span style={{ color: "var(--color-accent)" }}>$</span> <span style={{ color: "var(--color-text)" }}>git clone https://github.com/bbbiyeba/AgentBridge.git</span></div>
-                <div><span style={{ color: "var(--color-accent)" }}>$</span> <span style={{ color: "var(--color-text)" }}>pip install -r requirements.txt</span></div>
-                <div><span style={{ color: "var(--color-accent)" }}>$</span> <span style={{ color: "var(--color-text)" }}>python -m agentbridge web</span></div>
-              </div>
-
-              <div className="flex flex-wrap gap-3">
-                <a
-                  href="https://github.com/bbbiyeba/AgentBridge#readme"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl font-medium text-sm transition-all duration-200"
-                  style={{
-                    background: "var(--color-accent-strong)",
-                    color: "#fff",
-                    fontFamily: "var(--font-display)",
-                  }}
-                  onMouseEnter={(e) => ((e.currentTarget as HTMLElement).style.opacity = "0.9")}
-                  onMouseLeave={(e) => ((e.currentTarget as HTMLElement).style.opacity = "1")}
-                >
-                  Read the docs →
-                </a>
-                <a
-                  href="https://github.com/bbbiyeba/AgentBridge"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl font-medium text-sm border transition-all duration-200"
-                  style={{
-                    borderColor: "var(--color-border-bright)",
-                    color: "var(--color-muted)",
-                    fontFamily: "var(--font-display)",
-                  }}
-                  onMouseEnter={(e) => {
-                    (e.currentTarget as HTMLElement).style.borderColor = "var(--color-text)";
-                    (e.currentTarget as HTMLElement).style.color = "var(--color-text)";
-                  }}
-                  onMouseLeave={(e) => {
-                    (e.currentTarget as HTMLElement).style.borderColor = "var(--color-border-bright)";
-                    (e.currentTarget as HTMLElement).style.color = "var(--color-muted)";
-                  }}
-                >
-                  View on GitHub
-                </a>
-              </div>
-            </div>
+          <div className="inline-flex border w-fit" style={{ borderColor: "var(--color-border)" }}>
+            <a
+              href="https://github.com/bbbiyeba/AgentBridge#readme"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold uppercase border-r transition-opacity"
+              style={{ background: "var(--color-text)", color: "var(--color-bg)", fontFamily: "var(--font-display)", borderColor: "var(--color-border)", letterSpacing: "0.05em" }}
+              onMouseEnter={(e) => ((e.currentTarget as HTMLElement).style.opacity = "0.88")}
+              onMouseLeave={(e) => ((e.currentTarget as HTMLElement).style.opacity = "1")}
+            >
+              Read the docs <ArrowRight size={13} />
+            </a>
+            <a
+              href="https://github.com/bbbiyeba/AgentBridge"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold uppercase transition-colors"
+              style={{ color: "var(--color-muted)", fontFamily: "var(--font-display)", letterSpacing: "0.05em" }}
+              onMouseEnter={(e) => ((e.currentTarget as HTMLElement).style.color = "var(--color-text)")}
+              onMouseLeave={(e) => ((e.currentTarget as HTMLElement).style.color = "var(--color-muted)")}
+            >
+              View on GitHub
+            </a>
           </div>
         </div>
-      </section>
+      </Section>
 
       {/* Contact */}
-      <section id="contact" className="border-t" style={{ borderColor: "var(--color-border)" }}>
-        <div className="max-w-6xl mx-auto px-6 md:px-12 py-20 md:py-28">
-          <div
-            className="text-xs mb-3"
-            style={{ fontFamily: "var(--font-mono)", color: "var(--color-accent)" }}
-          >
-            get in touch
-          </div>
-          <h2
-            className="text-3xl md:text-4xl font-semibold tracking-tight mb-4"
-            style={{ fontFamily: "var(--font-display)", color: "var(--color-text)" }}
-          >
-            Questions, bugs, or ideas?
-          </h2>
-          <p className="text-sm leading-relaxed mb-8 max-w-md" style={{ color: "var(--color-muted)" }}>
-            Send a message directly, or open an issue on GitHub if it's a bug or feature request.
-          </p>
-          <div className="grid md:grid-cols-2 gap-12 items-start">
-            <ContactForm />
-            <div className="flex flex-col gap-3">
-              <a
-                href="https://github.com/bbbiyeba"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-2 text-sm w-fit"
-                style={{ color: "var(--color-muted)", fontFamily: "var(--font-body)" }}
-                onMouseEnter={(e) => ((e.currentTarget as HTMLElement).style.color = "var(--color-text)")}
-                onMouseLeave={(e) => ((e.currentTarget as HTMLElement).style.color = "var(--color-muted)")}
-              >
-                <span style={{ color: "var(--color-accent)" }}>★</span> github.com/bbbiyeba
-              </a>
-              <a
-                href="https://www.linkedin.com/in/bryce-biyeba/"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-2 text-sm w-fit"
-                style={{ color: "var(--color-muted)", fontFamily: "var(--font-body)" }}
-                onMouseEnter={(e) => ((e.currentTarget as HTMLElement).style.color = "var(--color-text)")}
-                onMouseLeave={(e) => ((e.currentTarget as HTMLElement).style.color = "var(--color-muted)")}
-              >
-                <span style={{ color: "var(--color-accent)" }}>in</span> linkedin.com/in/bryce-biyeba
-              </a>
-              <a
-                href="https://github.com/bbbiyeba/AgentBridge/issues"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-2 text-sm w-fit"
-                style={{ color: "var(--color-muted)", fontFamily: "var(--font-body)" }}
-                onMouseEnter={(e) => ((e.currentTarget as HTMLElement).style.color = "var(--color-text)")}
-                onMouseLeave={(e) => ((e.currentTarget as HTMLElement).style.color = "var(--color-muted)")}
-              >
-                <span style={{ color: "var(--color-accent)" }}>⚑</span> Report an issue
-              </a>
-              <OptionalSection name="ResumeLink">
-                <ResumeLink />
-              </OptionalSection>
-              <OptionalSection name="BookingLink">
-                <BookingLink />
-              </OptionalSection>
-            </div>
+      <Section index="05" label="GET IN TOUCH" id="contact">
+        <Heading title="Questions, bugs, or ideas?" />
+        <p className="text-sm leading-relaxed mb-10 max-w-md" style={{ color: "var(--color-muted)" }}>
+          Send a message directly, or open an issue on GitHub if it's a bug or feature request.
+        </p>
+        <div className="grid md:grid-cols-2 gap-12 items-start">
+          <ContactForm />
+          <div className="flex flex-col gap-3">
+            <a
+              href="https://github.com/bbbiyeba"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-2 text-sm w-fit"
+              style={{ color: "var(--color-muted)", fontFamily: "var(--font-body)" }}
+              onMouseEnter={(e) => ((e.currentTarget as HTMLElement).style.color = "var(--color-text)")}
+              onMouseLeave={(e) => ((e.currentTarget as HTMLElement).style.color = "var(--color-muted)")}
+            >
+              <ArrowUpRight size={15} style={{ color: "var(--color-accent)" }} /> github.com/bbbiyeba
+            </a>
+            <a
+              href="https://www.linkedin.com/in/bryce-biyeba/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-2 text-sm w-fit"
+              style={{ color: "var(--color-muted)", fontFamily: "var(--font-body)" }}
+              onMouseEnter={(e) => ((e.currentTarget as HTMLElement).style.color = "var(--color-text)")}
+              onMouseLeave={(e) => ((e.currentTarget as HTMLElement).style.color = "var(--color-muted)")}
+            >
+              <ArrowUpRight size={15} style={{ color: "var(--color-accent)" }} /> linkedin.com/in/bryce-biyeba
+            </a>
+            <a
+              href="https://github.com/bbbiyeba/AgentBridge/issues"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-2 text-sm w-fit"
+              style={{ color: "var(--color-muted)", fontFamily: "var(--font-body)" }}
+              onMouseEnter={(e) => ((e.currentTarget as HTMLElement).style.color = "var(--color-text)")}
+              onMouseLeave={(e) => ((e.currentTarget as HTMLElement).style.color = "var(--color-muted)")}
+            >
+              <AlertCircle size={15} style={{ color: "var(--color-accent)" }} /> Report an issue
+            </a>
+            <OptionalSection name="ResumeLink">
+              <ResumeLink />
+            </OptionalSection>
+            <OptionalSection name="BookingLink">
+              <BookingLink />
+            </OptionalSection>
           </div>
         </div>
-      </section>
+      </Section>
 
       {/* Integration-driven sections. They appear only once the backend
           reports them configured, so they sit below Contact: loading late
@@ -1199,31 +956,27 @@ export default function App() {
       <footer className="border-t px-6 md:px-12 py-8" style={{ borderColor: "var(--color-border)" }}>
         <div className="max-w-6xl mx-auto flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
           <div className="flex items-center gap-2.5">
-            <div
-              className="w-5 h-5 rounded flex items-center justify-center text-xs font-bold"
-              style={{ background: "var(--color-accent-strong)", color: "#fff", fontFamily: "var(--font-mono)" }}
-            >
-              A
-            </div>
+            <div style={{ width: 10, height: 10, background: "var(--color-accent)", clipPath: "polygon(50% 0, 100% 100%, 0 100%)" }} />
             <span className="text-xs" style={{ fontFamily: "var(--font-body)", color: "var(--color-muted)" }}>
               Built by{" "}
               <a
                 href="https://www.linkedin.com/in/bryce-biyeba/"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="font-semibold hover:text-white transition-colors"
+                className="font-semibold transition-colors hover:text-[var(--color-text)]"
                 style={{ color: "var(--color-muted)" }}
               >
                 Bryce Biyeba
               </a>
             </span>
           </div>
-          <div className="flex items-center gap-6 text-xs" style={{ color: "var(--color-muted)", fontFamily: "var(--font-mono)" }}>
-            <a href="https://github.com/bbbiyeba/AgentBridge#readme" target="_blank" rel="noopener noreferrer" className="hover:text-white transition-colors">docs</a>
-            <a href="https://github.com/bbbiyeba/AgentBridge" target="_blank" rel="noopener noreferrer" className="hover:text-white transition-colors">github</a>
-            <a href="https://agent-bridge-one.vercel.app/app" target="_blank" rel="noopener noreferrer" className="hover:text-white transition-colors">dashboard</a>
-            <a href="https://www.linkedin.com/in/bryce-biyeba/" target="_blank" rel="noopener noreferrer" className="hover:text-white transition-colors">linkedin</a>
-            <a href="#contact" className="hover:text-white transition-colors">contact</a>
+          <div className="flex items-center gap-6 text-xs uppercase" style={{ color: "var(--color-muted)", fontFamily: "var(--font-mono)", letterSpacing: "0.06em" }}>
+            <a href="https://github.com/bbbiyeba/AgentBridge#readme" target="_blank" rel="noopener noreferrer" className="transition-colors hover:text-[var(--color-text)]">docs</a>
+            <a href="https://github.com/bbbiyeba/AgentBridge" target="_blank" rel="noopener noreferrer" className="transition-colors hover:text-[var(--color-text)]">github</a>
+            <a href="https://agent-bridge-one.vercel.app/app" target="_blank" rel="noopener noreferrer" className="transition-colors hover:text-[var(--color-text)]">dashboard</a>
+            <a href="https://www.linkedin.com/in/bryce-biyeba/" target="_blank" rel="noopener noreferrer" className="transition-colors hover:text-[var(--color-text)]">linkedin</a>
+            <a href="https://github.com/bbbiyeba/AgentBridge/blob/main/LICENSE" target="_blank" rel="noopener noreferrer" className="transition-colors hover:text-[var(--color-text)]">MIT license</a>
+            <a href="#contact" className="transition-colors hover:text-[var(--color-text)]">contact</a>
           </div>
         </div>
       </footer>

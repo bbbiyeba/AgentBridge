@@ -129,9 +129,9 @@ export function calendlyEmbedUrl(url: string) {
     embed_domain: window.location.hostname,
     embed_type: "Inline",
     hide_gdpr_banner: "1",
-    background_color: "111116",
-    text_color: "e8e8f0",
-    primary_color: "6c6cff",
+    background_color: "131311",
+    text_color: "efece4",
+    primary_color: "d9a441",
   });
   return `${url}?${params}`;
 }
