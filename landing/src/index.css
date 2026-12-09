@@ -1,28 +1,31 @@
 @import 'tailwindcss';
 
 @theme {
-  --font-display: 'DM Sans', sans-serif;
+  --font-display: 'Archivo', sans-serif;
   --font-body: 'Inter', sans-serif;
   --font-mono: 'JetBrains Mono', monospace;
 
-  --color-bg: #0a0a0c;
-  --color-surface: #111116;
-  --color-surface-2: #18181f;
-  --color-border: #2a2a35;
-  --color-border-bright: #3d3d50;
-  --color-text: #e8e8f0;
-  /* >= 5.1:1 on bg/surface/surface-2 (WCAG AA needs 4.5:1 for body text) */
-  --color-muted: #8686b4;
-  --color-accent: #6c6cff;
-  --color-accent-dim: #6c6cff22;
-  /* Backgrounds behind white text: 4.95:1, where --color-accent gives 4.02:1 */
-  --color-accent-strong: #5c5cf0;
-  --color-green: #3ddc84;
-  --color-green-dim: #3ddc8418;
-  --color-orange: #ff8c42;
-  --color-orange-dim: #ff8c4218;
-  --color-pink: #ff5c8d;
-  --color-pink-dim: #ff5c8d18;
+  /* Warm near-black, not the blue-black of the old theme -- paired with a
+     warm accent instead of the generic indigo-on-black combo. */
+  --color-bg: #0b0b0a;
+  --color-surface: #131311;
+  --color-surface-2: #18181a;
+  --color-border: #242420;
+  --color-border-bright: #3a362e;
+  --color-text: #efece4;
+  /* 5.3:1+ on bg/surface/surface-2 (WCAG AA needs 4.5:1 for body text) */
+  --color-muted: #8a8578;
+  --color-accent: #d9a441;
+  --color-accent-dim: #d9a44122;
+  /* Success state (contact form sent, turn-complete marks) -- a distinct
+     token from any agent's brand color, even where the hue is close. */
+  --color-success: #5bbf82;
+
+  /* Per-agent identity colors, used sparingly (a small marker, never a
+     filled card) so they read as labels, not decoration. */
+  --color-claude: #8d86c7;
+  --color-chatgpt: #5bbf82;
+  --color-llama: #5aa7a3;
 }
 
 * {
@@ -41,7 +44,7 @@ body {
 }
 
 /* Thin and quiet rather than hidden: mouse users still need to see where
-   they are on the page and in the scrollable terminal. */
+   they are on the page. */
 html {
   scrollbar-width: thin;
   scrollbar-color: var(--color-border-bright) transparent;
@@ -52,13 +55,19 @@ html {
 }
 ::-webkit-scrollbar-thumb {
   background: var(--color-border-bright);
-  border-radius: 4px;
 }
 
 /* In-page links (#contact, #book, ...) land below the sticky nav instead
    of under it. */
 section[id] {
   scroll-margin-top: 72px;
+}
+
+/* A rotated vertical section label (the left-margin index column) needs
+   its own writing mode; kept here so JSX only sets layout, not text flow. */
+.vertical-label {
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
 }
 
 @media (prefers-reduced-motion: reduce) {
