@@ -1,26 +1,26 @@
 :root {
   color-scheme: light dark;
-  --bg: #0a0a0c;
-  --panel: #111116;
-  --surface-2: #18181f;
-  --border: #2a2a35;
-  --border-bright: #3d3d50;
-  --text: #e8e8f0;
-  --muted: #8686b4; /* >= 5.1:1 on every panel (WCAG AA) */
-  --accent: #6c6cff;
-  --accent-dim: #6c6cff22;
-  --add: #3ddc84;
-  --add-dim: #3ddc8418;
-  --del: #f85149;
-  --del-dim: #f8514918;
+  --bg: #0b0b0a;
+  --panel: #131311;
+  --surface-2: #18181a;
+  --border: #242420;
+  --border-bright: #3a362e;
+  --text: #efece4;
+  --muted: #8a8578; /* >= 5.3:1 on every panel (WCAG AA) */
+  --accent: #d9a441;
+  --accent-dim: #d9a44122;
+  --add: #5bbf82;
+  --add-dim: #5bbf8218;
+  --del: #e2574c;
+  --del-dim: #e2574c18;
 
-  --anthropic: #d97757;
-  --anthropic-dim: #d9775718;
-  --openai: #10a37f;
-  --openai-dim: #10a37f18;
-  --ollama: #7c8cff;
-  --ollama-dim: #7c8cff18;
-  --auto: #7070a0;
+  --anthropic: #8d86c7;
+  --anthropic-dim: #8d86c718;
+  --openai: #5bbf82;
+  --openai-dim: #5bbf8218;
+  --ollama: #5aa7a3;
+  --ollama-dim: #5aa7a318;
+  --auto: #8a8578;
 
   --radius-sm: 6px;
   --radius-md: 12px;
@@ -129,7 +129,7 @@ textarea:focus { outline: none; border-color: var(--accent); }
 
 button {
   background: var(--accent);
-  color: #ffffff;
+  color: var(--bg);
   border: none;
   border-radius: var(--radius-md);
   padding: 7px 12px;
