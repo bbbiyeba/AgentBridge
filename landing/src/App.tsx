@@ -975,6 +975,7 @@ export default function App() {
             <a href="https://github.com/bbbiyeba/AgentBridge" target="_blank" rel="noopener noreferrer" className="transition-colors hover:text-[var(--color-text)]">github</a>
             <a href="https://agent-bridge-one.vercel.app/app" target="_blank" rel="noopener noreferrer" className="transition-colors hover:text-[var(--color-text)]">dashboard</a>
             <a href="https://www.linkedin.com/in/bryce-biyeba/" target="_blank" rel="noopener noreferrer" className="transition-colors hover:text-[var(--color-text)]">linkedin</a>
+            <a href="https://github.com/bbbiyeba/AgentBridge/blob/main/LICENSE" target="_blank" rel="noopener noreferrer" className="transition-colors hover:text-[var(--color-text)]">MIT license</a>
             <a href="#contact" className="transition-colors hover:text-[var(--color-text)]">contact</a>
           </div>
         </div>

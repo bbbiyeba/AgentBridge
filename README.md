@@ -525,3 +525,7 @@ of the Python app at all, just living in the same repo for convenience.
   fine for this app's purposes (an account handle to key saved API keys
   to), but don't lean on it as a hardened auth system for anything more
   sensitive.
+
+## License
+
+[MIT](LICENSE)
