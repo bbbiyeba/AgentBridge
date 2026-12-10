@@ -51,6 +51,23 @@
           </div>
         </div>
 
+        <div class="replay-bar" id="replay-bar" hidden>
+          <button class="ghost-btn" id="replay-toggle">Replay</button>
+          <div class="replay-controls" id="replay-controls" hidden>
+            <button class="icon-btn" id="replay-prev" aria-label="Previous turn" title="Previous turn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg>
+            </button>
+            <button class="icon-btn" id="replay-play" aria-label="Play" title="Play">
+              <svg viewBox="0 0 24 24" fill="currentColor" id="replay-play-icon"><path d="M8 5v14l11-7z"/></svg>
+            </button>
+            <button class="icon-btn" id="replay-next" aria-label="Next turn" title="Next turn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>
+            </button>
+            <input type="range" id="replay-slider" class="replay-slider" min="0" max="0" value="0" />
+            <span class="replay-label" id="replay-label"></span>
+          </div>
+        </div>
+
         <div class="timeline" id="timeline">
           <div class="empty-state">No turns yet. Set a task above and give an agent the mic.</div>
         </div>
