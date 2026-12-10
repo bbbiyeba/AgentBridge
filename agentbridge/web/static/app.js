@@ -11,7 +11,6 @@ const timeline = document.getElementById("timeline");
 const threadScroll = document.getElementById("thread-scroll");
 const turnStatus = document.getElementById("turn-status");
 
-let lastEntryCount = -1;
 let turnInFlight = false;
 let pollFailed = false;
 
@@ -314,15 +313,9 @@ function wireDiffHeads(scope) {
 }
 
 // ---- timeline (ledger) ----
-function renderTimeline(state) {
-  const entries = state.entries || [];
-  if (entries.length === lastEntryCount) return;
-
-  turnBadge.textContent = `${entries.length} turn${entries.length === 1 ? "" : "s"}`;
-
+function renderEntries(entries) {
   if (entries.length === 0) {
     timeline.innerHTML = `<div class="empty-state">No turns yet. Set a task above and give an agent the mic.</div>`;
-    lastEntryCount = 0;
     return;
   }
 
@@ -361,9 +354,95 @@ function renderTimeline(state) {
     .join("");
 
   wireDiffHeads(timeline);
-  lastEntryCount = entries.length;
   threadScroll.scrollTo({ top: threadScroll.scrollHeight, behavior: "auto" });
 }
+
+// ---- replay ----
+const replayBar = document.getElementById("replay-bar");
+const replayToggle = document.getElementById("replay-toggle");
+const replayControls = document.getElementById("replay-controls");
+const replayPrev = document.getElementById("replay-prev");
+const replayPlay = document.getElementById("replay-play");
+const replayNext = document.getElementById("replay-next");
+const replaySlider = document.getElementById("replay-slider");
+const replayLabel = document.getElementById("replay-label");
+const replayPlayIcon = document.getElementById("replay-play-icon");
+
+const PLAY_ICON = '<path d="M8 5v14l11-7z"></path>';
+const PAUSE_ICON = '<path d="M7 5h4v14H7zM13 5h4v14h-4z"></path>';
+
+let allEntries = [];
+let replaying = false;
+let replayIndex = 0;
+let playTimer = null;
+let lastDisplayKey = null;
+
+function setComposerEnabled() {
+  const disabled = turnInFlight || replaying;
+  document.querySelectorAll(".pick").forEach((b) => { b.disabled = disabled; });
+}
+
+function stopPlayback() {
+  if (!playTimer) return;
+  clearInterval(playTimer);
+  playTimer = null;
+  replayPlayIcon.innerHTML = PLAY_ICON;
+  replayPlay.setAttribute("aria-label", "Play");
+  replayPlay.setAttribute("title", "Play");
+}
+
+// Live mode always shows every entry; replay mode freezes the view to a
+// scrub position so a poll picking up a new turn elsewhere can't yank the
+// view out from under whoever is scrubbing. lastDisplayKey skips rebuilding
+// the DOM when neither the scrub position nor the entry count actually moved.
+function renderDisplayed() {
+  const shown = replaying ? allEntries.slice(0, replayIndex) : allEntries;
+  const key = `${replaying}:${shown.length}:${allEntries.length}`;
+  if (key !== lastDisplayKey) {
+    renderEntries(shown);
+    lastDisplayKey = key;
+  }
+
+  replayBar.hidden = allEntries.length === 0;
+  replaySlider.max = String(allEntries.length);
+  replaySlider.value = String(replaying ? replayIndex : allEntries.length);
+  replayLabel.textContent = replaying ? `Turn ${replayIndex} of ${allEntries.length}` : "";
+}
+
+function setReplayIndex(n) {
+  replayIndex = Math.max(0, Math.min(allEntries.length, n));
+  if (replayIndex >= allEntries.length) stopPlayback();
+  renderDisplayed();
+}
+
+replayToggle.addEventListener("click", () => {
+  replaying = !replaying;
+  replayToggle.textContent = replaying ? "Exit replay" : "Replay";
+  replayControls.hidden = !replaying;
+  if (replaying) {
+    replayIndex = allEntries.length;
+  } else {
+    stopPlayback();
+  }
+  setComposerEnabled();
+  renderDisplayed();
+});
+
+replayPrev.addEventListener("click", () => { stopPlayback(); setReplayIndex(replayIndex - 1); });
+replayNext.addEventListener("click", () => { stopPlayback(); setReplayIndex(replayIndex + 1); });
+replaySlider.addEventListener("input", () => { stopPlayback(); setReplayIndex(parseInt(replaySlider.value, 10)); });
+
+replayPlay.addEventListener("click", () => {
+  if (playTimer) { stopPlayback(); return; }
+  if (replayIndex >= allEntries.length) replayIndex = 0;
+  replayPlayIcon.innerHTML = PAUSE_ICON;
+  replayPlay.setAttribute("aria-label", "Pause");
+  replayPlay.setAttribute("title", "Pause");
+  playTimer = setInterval(() => {
+    if (replayIndex >= allEntries.length) { stopPlayback(); return; }
+    setReplayIndex(replayIndex + 1);
+  }, 1100);
+});
 
 // ---- polling ----
 async function refresh() {
@@ -379,7 +458,9 @@ async function refresh() {
 
     renderTask(state.task);
     document.getElementById("file-tree").textContent = state.file_tree || "(workspace is an empty canvas, or just empty)";
-    renderTimeline(state);
+    allEntries = state.entries || [];
+    turnBadge.textContent = `${allEntries.length} turn${allEntries.length === 1 ? "" : "s"}`;
+    renderDisplayed();
     await refreshAuthUI(state);
   } catch (e) {
     if (!turnInFlight) {
@@ -393,11 +474,11 @@ async function refresh() {
 // ---- taking a turn ----
 document.querySelectorAll(".pick").forEach((btn) => {
   btn.addEventListener("click", async () => {
-    if (turnInFlight) return;
+    if (turnInFlight || replaying) return;
     const agent = btn.dataset.agent || null;
     turnInFlight = true;
 
-    document.querySelectorAll(".pick").forEach((b) => (b.disabled = true));
+    setComposerEnabled();
     const label = agent || "the next agent";
     turnStatus.className = "composer-status";
     turnStatus.textContent = `${label} is working...`;
@@ -410,7 +491,6 @@ document.querySelectorAll(".pick").forEach((btn) => {
       } else {
         turnStatus.textContent = `Turn #${data.entry.id} done — ${data.entry.agent} wrapped up.`;
         turnStatus.className = "composer-status ok";
-        lastEntryCount = -1;
         await refresh();
       }
     } catch (e) {
@@ -418,7 +498,7 @@ document.querySelectorAll(".pick").forEach((btn) => {
       turnStatus.className = "composer-status err";
     } finally {
       turnInFlight = false;
-      document.querySelectorAll(".pick").forEach((b) => (b.disabled = false));
+      setComposerEnabled();
     }
   });
 });
