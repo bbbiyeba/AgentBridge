@@ -15,6 +15,7 @@ def chat(
     messages: list[dict],
     credential: str | None = None,
     schema: dict | None = None,
+    cache_points: list[int] | None = None,
 ) -> str:
     api_key = credential or os.environ.get("OPENAI_API_KEY")
     if not api_key:

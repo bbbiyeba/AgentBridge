@@ -12,10 +12,15 @@ import http.client
 import io
 import json
 import os
+import socket
+import ssl
 import tempfile
 import threading
+import types
 import unittest
 import urllib.error
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 from pathlib import Path
 from unittest import mock
 
@@ -27,10 +32,11 @@ from agentbridge.orchestrator import (
     RESPONSE_SCHEMA,
     Orchestrator,
     apply_edits,
-    build_file_contents,
     parse_response,
+    read_files,
 )
 from agentbridge.providers import ProviderError, anthropic_provider, ollama_provider, openai_provider
+from agentbridge.providers import http as provider_http
 from agentbridge.ratelimit import SlidingWindowLimiter
 from agentbridge.web import app as app_module
 from agentbridge.web.app import create_app
@@ -52,8 +58,11 @@ class FakeResp:
         return False
 
 
-def http_error(code, body=b""):
-    return urllib.error.HTTPError("http://x", code, "err", {}, io.BytesIO(body))
+def http_error(code, body=b"", headers=None):
+    message = http.client.HTTPMessage()
+    for name, value in (headers or {}).items():
+        message[name] = value
+    return urllib.error.HTTPError("http://x", code, "err", message, io.BytesIO(body))
 
 
 def make_config(tmp: Path, require_client_keys=True, budget=60_000) -> Config:
@@ -192,9 +201,10 @@ class OrchestratorTests(TmpDirCase):
     def test_file_contents_skips_binary_and_notes_over_budget(self):
         (self.ws / "img.bin").write_bytes(b"\xff\xd8\xff\x00")
         (self.ws / "big.txt").write_text("x" * 50)
-        out = build_file_contents(self.ws, budget=20)
-        self.assertIn("img.bin (binary)", out)
-        self.assertIn("big.txt (50 chars, over the context budget)", out)
+        (self.ws / "small.txt").write_text("hi")
+        shown, omitted = read_files(self.ws, budget=20)
+        self.assertEqual(shown, {"small.txt": "hi"})
+        self.assertEqual(omitted, ["big.txt (50 chars, over the context budget)", "img.bin (binary)"])
 
     def test_agent_written_dotfiles_are_visible_but_tooling_dirs_are_not(self):
         from agentbridge.orchestrator import build_file_tree
@@ -221,11 +231,81 @@ class OrchestratorTests(TmpDirCase):
         with mock.patch("agentbridge.orchestrator.chat", return_value=reply) as chat:
             entry = self.orch.take_turn("architect", credentials={"anthropic": "sk-test"})
         self.assertEqual(chat.call_args.kwargs["credential"], "sk-test")
+        self.assertEqual(len(chat.call_args.kwargs["cache_points"]), 1)
         self.assertEqual((self.ws / "x.txt").read_text(), "hi")
         self.assertEqual(entry["handoff"], "reviewer")
 
     def test_run_honors_zero_turns(self):
         self.assertEqual(self.orch.run(max_turns=0), [])
+
+
+class PromptOrderTests(TmpDirCase):
+    """Providers bill the start of a prompt at a fraction of the price while
+    it's the same as last time, so what changes every turn has to come last."""
+
+    def setUp(self):
+        super().setUp()
+        self.config = make_config(self.tmp)
+        self.config.settings.max_ledger_context = 2  # a file is "recent" for two turns
+        self.orch = Orchestrator(self.config, Mailboard(self.config.settings.mailboard_file))
+        self.orch.mailboard.set_task("build it")
+        self.ws = self.config.settings.workspace_dir
+
+    def turn(self, **files):
+        self.orch.apply_turn("architect", "did it", [{"path": k, "content": v} for k, v in files.items()], None)
+
+    def stable_part(self):
+        prepared = self.orch.prepare_turn("reviewer")
+        return prepared["user_prompt"][: prepared["cache_points"][-1]]
+
+    def test_parts_come_in_order_of_how_rarely_they_change(self):
+        (self.ws / "never.py").write_text("NEVER")
+        self.turn(old="OLD")
+        self.turn(new1="NEW1")
+        self.turn(new2="NEW2")
+        prepared = self.orch.prepare_turn("reviewer")
+        self.assertLess(prepared["system"].index("Respond with a single JSON object"), prepared["system"].rindex("r"))
+        self.assertTrue(prepared["system"].rstrip().endswith("\n\nr"))  # the role make_config gives every agent
+        prompt = prepared["user_prompt"]
+        order = [prompt.index(part) for part in (
+            "TASK:\nbuild it", ">\nNEVER\n<", ">\nOLD\n<", "FILE TREE", "never.py (5 bytes)", ">\nNEW2\n<", ">\nNEW1\n<", "LEDGER", "did it")]
+        self.assertEqual(order, sorted(order))
+        self.assertTrue(prompt[: prepared["cache_points"][-1]].endswith(">\nOLD\n</file>\n\n"))
+
+    def test_stable_part_is_the_same_until_one_of_its_files_changes(self):
+        for name in ("b", "c", "d"):
+            (self.ws / name).write_text(name * 5)
+        self.turn(a="1")
+        self.turn(k="1")
+        before = self.stable_part()
+        self.turn(k="2")
+        self.turn(a="2", k="3")
+        self.assertEqual(self.stable_part(), before)
+        # Two turns later "a" is no longer recent. It goes behind the files
+        # that were already there, not before them as its name would have it.
+        self.turn(k="4")
+        self.turn(k="5")
+        self.assertEqual(self.stable_part(), before + '<file path="a">\n2\n</file>\n\n')
+        # Changing "c" leaves everything up to "b" as it was.
+        self.turn(c="new")
+        self.assertTrue(self.stable_part().startswith(before[: before.index('<file path="c">')]))
+        self.assertNotIn('path="c"', self.stable_part())
+
+    def test_budget_still_goes_to_recently_changed_files_first(self):
+        self.config.settings.max_file_context_chars = 20
+        for name in ("a", "b"):
+            (self.ws / name).write_text(name * 10)
+        self.turn(z="z" * 10)
+        prompt = self.orch.prepare_turn("reviewer")["user_prompt"]
+        self.assertIn('<file path="z">', prompt)
+        self.assertIn('<file path="a">', prompt)
+        self.assertNotIn('<file path="b">', prompt)
+        self.assertIn("Not shown: b (10 chars, over the context budget)", prompt)
+
+    def test_empty_workspace(self):
+        prepared = self.orch.prepare_turn("reviewer")
+        self.assertEqual(prepared["user_prompt"].count("(none)"), 2)
+        self.assertEqual(prepared["cache_points"], [prepared["user_prompt"].index("(none)")])
 
 
 class EditTests(TmpDirCase):
@@ -480,6 +560,12 @@ class RouteTests(WebAppTests):
         self.assertEqual(self.client.get("/auth/logout").status_code, 405)
         self.assertEqual(self.client.post("/auth/logout", json={}).status_code, 200)
 
+    def test_prepare_tells_workers_where_the_stable_parts_end(self):
+        (self.config.settings.workspace_dir / "a.py").write_text("x = 1\n")
+        body = self.client.get("/api/turn/prepare?agent=architect").get_json()
+        self.assertEqual(len(body["cache_points"]), 2)
+        self.assertTrue(body["user_prompt"][: body["cache_points"][1]].endswith('<file path="a.py">\nx = 1\n\n</file>\n\n'))
+
     def test_submit_disabled_on_public_deployment_without_token(self):
         self.assertEqual(self.client.post("/api/turn/submit", json={"agent": "architect"}).status_code, 403)
 
@@ -616,6 +702,7 @@ class ProviderTests(unittest.TestCase):
             return provider.chat("m", "s", [{"role": "user", "content": "u"}], credential="k")
 
     def test_transport_failures_become_provider_errors(self):
+        self.enterContext(mock.patch.object(provider_http.time, "sleep"))
         for effect in (mock.Mock(side_effect=TimeoutError()), mock.Mock(side_effect=http.client.RemoteDisconnected("x")),
                        mock.Mock(side_effect=http_error(529, b"overloaded")), lambda *a, **k: FakeResp(b"<html>504</html>")):
             with self.assertRaises(ProviderError):
@@ -647,6 +734,126 @@ class ProviderTests(unittest.TestCase):
             self.call(lambda *a, **k: FakeResp({"choices": [{"finish_reason": "stop", "message": {"content": None}}]}), openai_provider)
         with self.assertRaisesRegex(ProviderError, "cut off"):
             self.call(lambda *a, **k: FakeResp({"choices": [{"finish_reason": "length", "message": {"content": "{"}}]}), openai_provider)
+
+
+class RetryTests(unittest.TestCase):
+    """The clock is fake: sleeping moves it on, and so does each call."""
+
+    def setUp(self):
+        self.now, self.slept, self.requests, self.timeouts = 0.0, [], [], []
+        self.enterContext(mock.patch.object(
+            provider_http, "time", types.SimpleNamespace(monotonic=lambda: self.now, sleep=self.sleep)))
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.now += seconds
+
+    def post(self, *outcomes, timeout=60, call_takes=0):
+        """Calls a provider that answers each attempt with the next outcome:
+        an exception to raise or a response."""
+        remaining = list(outcomes)
+        self.slept, self.requests, self.timeouts = [], [], []
+
+        def urlopen(req, timeout=None):
+            self.requests.append(req)
+            self.timeouts.append(timeout)
+            self.now += call_takes
+            outcome = remaining.pop(0)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        with mock.patch("urllib.request.urlopen", urlopen):
+            return provider_http.post_json("https://api.test/v1", {"q": 1}, {"x-api-key": "k"}, timeout=timeout)
+
+    @staticmethod
+    def breaks_while_reading(error):
+        resp = FakeResp({})
+        resp.read = mock.Mock(side_effect=error)
+        return resp
+
+    def test_transient_failures_are_retried(self):
+        for failure in (
+            *(http_error(code) for code in (429, 500, 502, 503, 504, 529)),
+            http.client.RemoteDisconnected("closed"),
+            ConnectionResetError("reset"),
+            urllib.error.URLError(ConnectionResetError("reset")),  # while still sending
+            urllib.error.URLError(BrokenPipeError()),
+            urllib.error.URLError(ssl.SSLEOFError()),
+            self.breaks_while_reading(http.client.IncompleteRead(b"{")),
+            self.breaks_while_reading(ConnectionResetError("reset")),
+        ):
+            with self.subTest(failure=failure):
+                self.assertEqual(self.post(failure, FakeResp({"ok": 1})), {"ok": 1})
+                self.assertEqual(self.slept, [0.5])
+
+    def test_other_failures_are_not(self):
+        for failure in (
+            *(http_error(code) for code in (400, 401, 403, 404, 408, 409, 413, 422)),
+            http_error(400, headers={"Retry-After": "1"}),
+            http_error(500, headers={"x-should-retry": "false"}),
+            TimeoutError(),
+            urllib.error.URLError(TimeoutError()),
+            urllib.error.URLError(ConnectionRefusedError()),  # e.g. Ollama isn't running
+            urllib.error.URLError(socket.gaierror()),
+        ):
+            with self.subTest(failure=failure), self.assertRaises(ProviderError):
+                self.post(failure)
+            self.assertEqual(self.slept, [])
+
+    def test_gives_up_after_three_attempts(self):
+        with self.assertRaisesRegex(ProviderError, r"HTTP 529: busy \(tried 3 times\)"):
+            self.post(*(http_error(529, b"busy") for _ in range(3)))
+        self.assertEqual(self.slept, [0.5, 1.0])
+
+    def test_a_later_failure_that_is_final_ends_it(self):
+        with self.assertRaisesRegex(ProviderError, "HTTP 401"):
+            self.post(http_error(503), http_error(401))
+        with self.assertRaisesRegex(ProviderError, "didn't respond within 60s"):
+            self.post(http_error(503), TimeoutError())
+
+    def test_waits_as_long_as_the_server_asks(self):
+        in_nine_seconds = format_datetime(datetime.now(timezone.utc) + timedelta(seconds=9), usegmt=True)
+        for header, expected in (("7", 7), ("0.75", 0.75), (in_nine_seconds, 8.5)):
+            self.post(http_error(429, headers={"retry-after": header}), FakeResp({}))
+            self.assertAlmostEqual(self.slept[0], expected, delta=1, msg=header)
+            self.assertGreaterEqual(self.slept[0], 0.5)
+        # Nothing usable in it: the normal wait.
+        for header in ("0", "-5", "soon", "", "nan", "inf", "Thu, 01 Jan 1970 00:00:00 GMT", "Fri, 99 Foo 2026"):
+            self.post(http_error(429, headers={"Retry-After": header}), FakeResp({}))
+            self.assertEqual(self.slept, [0.5], header)
+
+    def test_everything_fits_in_one_timeout(self):
+        self.post(http_error(500), http_error(500), FakeResp({}), timeout=60, call_takes=10)
+        self.assertEqual(self.timeouts, [60, 49.5, 38.5])
+        # No time for the wait it asks for, so the error comes back at once.
+        with self.assertRaisesRegex(ProviderError, "HTTP 429: slow down.*wait of 90s"):
+            self.post(http_error(429, b"slow down", {"Retry-After": "90"}), timeout=60)
+        self.assertEqual(self.slept, [])
+        # Time for the wait but not for an answer.
+        with self.assertRaisesRegex(ProviderError, "HTTP 529"):
+            self.post(http_error(529), timeout=60, call_takes=57)
+        self.assertEqual(self.slept, [])
+
+    def test_an_error_whose_text_is_cut_off_is_still_that_error(self):
+        def cut_off():
+            error = http_error(503)
+            error.read = mock.Mock(side_effect=ConnectionResetError("reset"))
+            return error
+
+        self.assertEqual(self.post(cut_off(), FakeResp({"ok": 1})), {"ok": 1})
+        with self.assertRaisesRegex(ProviderError, "HTTP 503"):
+            self.post(*(cut_off() for _ in range(3)))
+
+    def test_every_attempt_is_a_new_request(self):
+        # Behind a proxy urllib changes a request as it sends it, and a second
+        # use would go to the proxy unencrypted, API key included.
+        self.post(http_error(500), FakeResp({}))
+        first, second = self.requests
+        first.set_proxy("proxy:3128", "http")
+        second.set_proxy("proxy:3128", "http")
+        self.assertEqual((second.type, second._tunnel_host), ("https", "api.test"))
+        self.assertEqual((first.data, first.headers), (second.data, second.headers))
 
 
 class WorkerTests(unittest.TestCase):
@@ -685,6 +892,17 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(posted["message"], "done")
         self.assertEqual(posted["files"], files)
         self.assertEqual(chat.call_args.kwargs["schema"], RESPONSE_SCHEMA)
+        self.assertIsNone(chat.call_args.kwargs["cache_points"])  # an older server, which doesn't send any
+
+    def test_cache_points_reach_the_provider(self):
+        prepared = {"ok": True, "agent": {"name": "architect", "provider": "anthropic", "model": "m"},
+                    "system": "s", "user_prompt": "same different", "cache_points": [5]}
+        with mock.patch.object(worker, "_get", return_value=prepared), \
+             mock.patch.object(worker, "_post", return_value={"ok": True, "entry": {"id": 1}}), \
+             mock.patch("agentbridge.worker.chat", return_value='{"message": "done"}') as chat, \
+             mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "k"}):
+            worker.run_one_turn("http://h", "architect")
+        self.assertEqual(chat.call_args.kwargs["cache_points"], [5])
 
 
 class AuthTests(unittest.TestCase):
@@ -819,7 +1037,7 @@ class UpstashConfigTests(unittest.TestCase):
 
 
 class ProviderConfigTests(unittest.TestCase):
-    def capture(self, provider, reply, credential="k", **kwargs):
+    def capture(self, provider, reply, credential="k", text="u", **kwargs):
         seen = {}
 
         def fake(req, timeout=None):
@@ -828,7 +1046,7 @@ class ProviderConfigTests(unittest.TestCase):
             return FakeResp(reply)
 
         with mock.patch("urllib.request.urlopen", fake):
-            provider.chat("m", "s", [{"role": "user", "content": "u"}], credential=credential, **kwargs)
+            provider.chat("m", "s", [{"role": "user", "content": text}], credential=credential, **kwargs)
         return seen
 
     ANTHROPIC_OK = {"stop_reason": "end_turn", "content": [{"type": "text", "text": "{}"}]}
@@ -845,6 +1063,28 @@ class ProviderConfigTests(unittest.TestCase):
         self.assertEqual(body["format"], schema)
         # Models write properties in schema order, so it has to survive the trip.
         self.assertEqual(list(body["format"]["properties"]), ["b", "a"])
+
+    def test_anthropic_caches_the_stable_part_of_the_prompt(self):
+        for points in (1, 2, 3, 4, 5, 9, 250):
+            with self.subTest(points=points):
+                cache_points = [2 * i for i in range(1, points + 1)]
+                text = "ab" * points + "changes every turn"
+                body = self.capture(anthropic_provider, self.ANTHROPIC_OK, text=text, cache_points=cache_points)["body"]
+                blocks = body["messages"][0]["content"]
+                self.assertEqual("".join(b["text"] for b in blocks), text)
+                self.assertTrue(all(b["type"] == "text" and b["text"] for b in blocks))
+                marked = [i for i, b in enumerate(blocks) if b.get("cache_control") == {"type": "ephemeral"}]
+                self.assertEqual(len(marked), min(points, 4))  # more than four is an error
+                self.assertEqual(marked[-1], points - 1)  # everything up to the last point
+                self.assertEqual(blocks[-1], {"type": "text", "text": "changes every turn"})
+
+    def test_other_providers_get_the_same_text_as_plain_strings(self):
+        for provider, reply, credential in ((openai_provider, self.OPENAI_OK, "k"), (ollama_provider, self.OLLAMA_OK, self.OLLAMA_HOST)):
+            body = self.capture(provider, reply, credential, text="same different", cache_points=[5])["body"]
+            self.assertEqual(body["messages"][-1], {"role": "user", "content": "same different"})
+        for cache_points in (None, []):
+            body = self.capture(anthropic_provider, self.ANTHROPIC_OK, cache_points=cache_points)["body"]
+            self.assertEqual(body["messages"], [{"role": "user", "content": "u"}])
 
     def test_no_schema_means_no_format_option(self):
         for provider, reply, credential in ((anthropic_provider, self.ANTHROPIC_OK, "k"), (openai_provider, self.OPENAI_OK, "k"),

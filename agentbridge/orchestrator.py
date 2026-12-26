@@ -1,6 +1,7 @@
 """The turn loop: pick an agent, give it context, apply its writes, log it, repeat."""
 
 import difflib
+import itertools
 import json
 import re
 from pathlib import Path
@@ -128,16 +129,17 @@ def _visible_files(root: Path) -> list[Path]:
     ]
 
 
-def build_file_contents(root: Path, budget: int, priority: list[str] | None = None) -> str:
-    """The workspace's text files, wrapped in <file> tags, within `budget`
-    characters. Paths in `priority` (recently changed) go first so the files
-    an agent is most likely to touch are the ones it actually sees."""
+def read_files(root: Path, budget: int, priority: list[str] | None = None) -> tuple[dict[str, str], list[str]]:
+    """The workspace's text files, as {path: text}, within `budget`
+    characters, and a note on each file left out. Paths in `priority`
+    (recently changed) go first so the files an agent is most likely to
+    touch are the ones it actually sees."""
     root = Path(root)
     files = {p.relative_to(root).as_posix(): p for p in _visible_files(root)}
     ordered = [r for r in dict.fromkeys(priority or []) if r in files]
     ordered += [r for r in files if r not in ordered]
 
-    shown, omitted, used = [], [], 0
+    shown, omitted, used = {}, [], 0
     for rel in ordered:
         try:
             text = files[rel].read_text(encoding="utf-8")
@@ -150,13 +152,8 @@ def build_file_contents(root: Path, budget: int, priority: list[str] | None = No
             omitted.append(f"{rel} ({len(text)} chars, over the context budget)")
             continue
         used += len(text)
-        shown.append(f'<file path="{rel}">\n{text}\n</file>')
-    if not shown and not omitted:
-        return "(no files yet)"
-    parts = shown
-    if omitted:
-        parts = parts + ["Not shown: " + "; ".join(omitted)]
-    return "\n\n".join(parts)
+        shown[rel] = text
+    return shown, omitted
 
 
 def build_ledger_context(entries: list[dict]) -> str:
@@ -313,25 +310,37 @@ class Orchestrator:
             agent = self._find_agent(queued) or self.config.agents[0]
 
         task = self.mailboard.task
-        recent = self.mailboard.recent(self.config.settings.max_ledger_context)
-        ledger_context = build_ledger_context(recent)
-        file_tree = build_file_tree(self.workspace)
+        entries = self.mailboard.entries()
+        recent = entries[-self.config.settings.max_ledger_context :]
         recently_changed = [f["path"] for e in reversed(recent) for f in e.get("files", []) if "path" in f]
-        file_contents = build_file_contents(
+        shown, omitted = read_files(
             self.workspace, self.config.settings.max_file_context_chars, recently_changed
         )
 
-        system = f"{agent.role.strip()}\n\n{RESPONSE_CONTRACT}"
-        user_prompt = (
-            f"TASK:\n{task or '(no task set)'}\n\n"
-            f"RECENT LEDGER ENTRIES:\n{ledger_context}\n\n"
-            f"CURRENT WORKSPACE FILE TREE ({self.workspace}/):\n{file_tree}\n\n"
-            f"CURRENT FILE CONTENTS:\n{file_contents}\n"
-        )
+        # What stays the same from turn to turn comes first, because providers
+        # charge much less for the start of a prompt they have just seen, up
+        # to the first difference. That includes the files that haven't
+        # changed lately, longest unchanged first: a file that stops being
+        # recent is then added behind them, not in the middle.
+        last_change = {f["path"]: i for i, e in enumerate(entries, 1) for f in e.get("files", []) if "path" in f}
+        settled = sorted(shown.keys() - set(recently_changed), key=lambda rel: (last_change.get(rel, 0), rel))
+        files = {rel: f'<file path="{rel}">\n{text}\n</file>\n\n' for rel, text in shown.items()}
+        stable = [f"TASK:\n{task or '(no task set)'}\n\nCONTENTS OF FILES NOT CHANGED RECENTLY:\n"]
+        stable += [files.pop(rel) for rel in settled]
+        changing = [
+            "" if settled else "(none)\n\n",
+            f"CURRENT WORKSPACE FILE TREE ({self.workspace}/):\n{build_file_tree(self.workspace)}\n\n",
+            "CONTENTS OF RECENTLY CHANGED FILES (latest change first):\n",
+            "".join(files.values()) or "(none)\n\n",
+            f"Not shown: {'; '.join(omitted)}\n\n" if omitted else "",
+            f"RECENT LEDGER ENTRIES:\n{build_ledger_context(recent)}\n",
+        ]
         return {
             "agent": {"name": agent.name, "provider": agent.provider, "model": agent.model},
-            "system": system,
-            "user_prompt": user_prompt,
+            "system": f"{RESPONSE_CONTRACT.strip()}\n\n{agent.role.strip()}\n",
+            "user_prompt": "".join(stable + changing),
+            # Where each stable part of user_prompt ends; see providers.chat.
+            "cache_points": list(itertools.accumulate(len(part) for part in stable)),
         }
 
     def apply_turn(
@@ -470,6 +479,7 @@ class Orchestrator:
             [{"role": "user", "content": prepared["user_prompt"]}],
             credential=credential,
             schema=RESPONSE_SCHEMA,
+            cache_points=prepared["cache_points"],
         )
         parsed = parse_response(raw)
 

@@ -11,6 +11,7 @@ def chat(
     messages: list[dict],
     credential: str | None = None,
     schema: dict | None = None,
+    cache_points: list[int] | None = None,
 ) -> str:
     host = (credential or os.environ.get("OLLAMA_HOST", DEFAULT_HOST)).rstrip("/")
     full_messages = [{"role": "system", "content": system}] + messages

@@ -18,6 +18,12 @@ copy-pasting between them.
 - **Turn loop.** `agentbridge/orchestrator.py` builds the prompt, calls the
   agent, parses its JSON response (`message`, `files`, `handoff`), applies the
   file writes inside `workspace/`, and appends the ledger entry.
+- **Cheaper prompts.** The parts of a prompt that rarely change (response
+  contract, role, task, files nobody has changed lately) come first, and the
+  parts that change every turn (recently changed files, ledger entries) come
+  last. Providers charge less for the start of a prompt they have just seen,
+  so this lowers the cost of every turn after the first. For Claude it uses
+  Anthropic's [prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching).
 - **Web UI.** A local Flask app polls the ledger, shows per-file diffs, lets
   you edit the task, and trigger a turn for any configured agent (or "next in
   queue" to follow the last agent's handoff).
@@ -273,7 +279,7 @@ Two environment variables matter mostly on serverless hosts like Vercel:
 | Variable | What it does |
 |---|---|
 | `RATE_LIMIT_STORE=upstash` | Counts rate limits in Upstash Redis, so every server instance shares one count per visitor. By default each instance counts on its own, so the effective limit is "N per instance" and resets on every cold start. It uses the same Upstash credentials as saved keys (`UPSTASH_REDIS_REST_URL`/`TOKEN`, or `KV_REST_API_URL`/`TOKEN` from Vercel's integration). If Upstash is unreachable it falls back to per-instance limits (logged) rather than blocking requests. |
-| `PROVIDER_TIMEOUT_SECONDS` | How long to wait for Anthropic, OpenAI or Ollama before giving up. The defaults are 120 s, and 300 s for Ollama. Set it a little below your host's request time limit, so a slow reply ends with a clear "didn't respond" message instead of the platform cutting the request off. |
+| `PROVIDER_TIMEOUT_SECONDS` | How long to wait for Anthropic, OpenAI or Ollama before giving up. The defaults are 120 s, and 300 s for Ollama. Set it a little below your host's request time limit, so a slow reply ends with a clear "didn't respond" message instead of the platform cutting the request off. Retries count towards it too: a rate limit, a server error or a dropped connection is retried up to twice, after the wait the provider asks for, as long as that fits in this time. |
 
 ## Site integrations (Gmail, Google Drive, Figma, GitHub, Calendly)
 
@@ -542,6 +548,10 @@ of the Python app at all, just living in the same repo for convenience.
 - A reply that doesn't fit the response contract makes the turn fail with an
   error instead of silently guessing. That includes JSON that can't be parsed
   and an edit whose `find` text doesn't match exactly once.
+- Prompt caching saves money when Claude's turns are less than five minutes
+  apart. With longer gaps it costs slightly more than no caching (up to 25%
+  on the unchanging part of the prompt), because the stored copy expires
+  before it's used again.
 - No sandboxing of file writes beyond staying inside `workspace/`. Don't
   point an agent at a task that requires running arbitrary shell commands —
   this tool only ever writes files it's told to write.
