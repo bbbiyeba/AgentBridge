@@ -8,18 +8,21 @@ external service, and provider calls are mocked at agentbridge.orchestrator.chat
 """
 
 import base64
+import functools
 import http.client
 import io
 import json
 import os
+import re
 import tempfile
 import threading
+import types
 import unittest
 import urllib.error
 from pathlib import Path
 from unittest import mock
 
-from agentbridge import auth, config, keystore, worker
+from agentbridge import auth, config, keystore, providers, worker
 from agentbridge.config import AgentConfig, Config, Settings
 from agentbridge.mailboard import Mailboard
 from agentbridge.orchestrator import (
@@ -160,6 +163,7 @@ class OrchestratorTests(TmpDirCase):
         self.assert_rejected_without_side_effects([{"path": "a.txt", "content": None}])
         self.assert_rejected_without_side_effects(["not a dict"])
         self.assert_rejected_without_side_effects([{"path": "sub", "content": "x"}, {"path": "sub/f", "content": "y"}])
+        self.assert_rejected_without_side_effects([{"path": "sub/f", "content": "y"}, {"path": "sub", "content": "x"}])
         self.assert_rejected_without_side_effects([{"path": "a.txt", "content": "1"}, {"path": "a.txt", "content": "2"}])
         self.assert_rejected_without_side_effects([], message={"not": "a string"})
 
@@ -221,6 +225,7 @@ class OrchestratorTests(TmpDirCase):
         with mock.patch("agentbridge.orchestrator.chat", return_value=reply) as chat:
             entry = self.orch.take_turn("architect", credentials={"anthropic": "sk-test"})
         self.assertEqual(chat.call_args.kwargs["credential"], "sk-test")
+        self.assertIn(RESPONSE_CONTRACT.strip(), chat.call_args.args[2])
         self.assertEqual((self.ws / "x.txt").read_text(), "hi")
         self.assertEqual(entry["handoff"], "reviewer")
 
@@ -242,7 +247,7 @@ class EditTests(TmpDirCase):
         (self.ws / "app.py").write_text(self.APP)
 
     def snapshot(self):
-        return {p.relative_to(self.ws).as_posix(): p.read_bytes() for p in self.ws.rglob("*") if p.is_file()}
+        return {p.relative_to(self.ws).as_posix(): p.is_file() and p.read_bytes() for p in self.ws.rglob("*")}
 
     def assert_rejected(self, files, error):
         before = self.snapshot()
@@ -339,12 +344,18 @@ class EditTests(TmpDirCase):
         self.assert_rejected([{"path": "app.py"}], "needs string 'content' or")
 
     def test_unused_key_and_extra_keys_from_the_strict_schema_are_fine(self):
-        self.orch.apply_turn("architect", "m", [
-            {"path": "app.py", "content": None, "edits": [{"find": "return 1", "replace": "return 10", "unique": True}]},
-            {"path": "empty.py", "content": "", "edits": []},
-        ], None)
-        self.assertIn("return 10", (self.ws / "app.py").read_text())
-        self.assertEqual((self.ws / "empty.py").read_text(), "")
+        # What replies look like once a provider enforces RESPONSE_SCHEMA:
+        # every entry has both keys, and one of them is empty.
+        for unused in (None, ""):
+            (self.ws / "app.py").write_text(self.APP)
+            self.orch.apply_turn("architect", "m", [
+                {"path": "app.py", "content": unused, "edits": [{"find": "return 1", "replace": "return 10", "unique": True}]},
+            ], None)
+            self.assertEqual((self.ws / "app.py").read_text(), self.APP.replace("return 1", "return 10"))
+        for content in ("print(1)\n", ""):
+            for unused in ([], None):
+                self.orch.apply_turn("architect", "m", [{"path": "new.py", "content": content, "edits": unused}], None)
+                self.assertEqual((self.ws / "new.py").read_text(), content)
 
     def test_line_endings_outside_the_edit_are_untouched(self):
         # Agents see every file with \n, so that's what "find" contains.
@@ -403,9 +414,32 @@ class ResponseSchemaTests(unittest.TestCase):
             self.assertIs(obj["additionalProperties"], False)
 
     def test_contract_and_schema_ask_for_the_same_keys(self):
-        for key in ("message", "files", "path", "content", "edits", "find", "replace", "handoff"):
-            self.assertIn(f'"{key}"', RESPONSE_CONTRACT)
-            self.assertIn(f'"{key}"', json.dumps(RESPONSE_SCHEMA))
+        # Anthropic's docs name a difference between the two as a reason for
+        # replies that can't be made to fit the schema.
+        in_schema = {key for obj in self.objects(RESPONSE_SCHEMA) for key in obj["properties"]}
+        self.assertEqual(set(re.findall(r'"(\w+)": ', RESPONSE_CONTRACT)), in_schema)
+
+    def fits(self, value, schema):
+        kinds = {"object": dict, "array": list, "string": str, "boolean": bool, "null": type(None)}
+        types_ = schema["type"] if isinstance(schema["type"], list) else [schema["type"]]
+        if type(value) not in [kinds[t] for t in types_]:
+            return False
+        if isinstance(value, dict):
+            return list(value) == schema["required"] and all(self.fits(v, schema["properties"][k]) for k, v in value.items())
+        return not isinstance(value, list) or all(self.fits(v, schema["items"]) for v in value)
+
+    def test_schema_allows_every_kind_of_reply(self):
+        edited = {"path": "a", "content": None, "edits": [{"find": "x", "replace": "", "unique": True}]}
+        created = {"path": "b", "content": "text", "edits": []}
+        for files, handoff in (([edited, created], "reviewer"), ([], None)):  # null ends the run
+            self.assertTrue(self.fits({"message": "m", "files": files, "handoff": handoff}, RESPONSE_SCHEMA))
+        self.assertFalse(self.fits({"message": "m", "files": edited, "handoff": None}, RESPONSE_SCHEMA))
+
+    def test_edits_do_not_end_in_free_text(self):
+        # Anthropic's docs: otherwise a list can stop after its first item.
+        edit = RESPONSE_SCHEMA["properties"]["files"]["items"]["properties"]["edits"]["items"]
+        self.assertEqual(list(edit["properties"]), ["find", "replace", "unique"])
+        self.assertEqual(edit["properties"]["unique"]["type"], "boolean")
 
 
 # --------------------------------------------------------------------------- #
@@ -498,8 +532,8 @@ class SubmitTokenTests(WebAppTests):
     def test_submit_accepts_edits_and_explains_a_bad_one(self):
         (self.ws / "app.py").write_text("x = 1\ny = 1\n")
 
-        def submit(edits):
-            body = {"agent": "architect", "message": "m", "files": [{"path": "app.py", "edits": edits}]}
+        def submit(edits, **entry):
+            body = {"agent": "architect", "message": "m", "files": [{"path": "app.py", "edits": edits, **entry}]}
             return self.client.post("/api/turn/submit", json=body, headers={"X-Worker-Token": "s3cret"})
 
         resp = submit([{"find": "= 1", "replace": "= 2"}])
@@ -512,6 +546,10 @@ class SubmitTokenTests(WebAppTests):
         resp = submit([{"find": "x = 1", "replace": "x = 2"}])
         self.assertEqual(resp.status_code, 200, resp.get_json())
         self.assertEqual((self.ws / "app.py").read_text(), "x = 2\ny = 1\n")
+        # The full form, as a worker passes it on from a provider.
+        resp = submit([{"find": "x = 2", "replace": "x = 3", "unique": True}], content=None)
+        self.assertEqual(resp.status_code, 200, resp.get_json())
+        self.assertEqual((self.ws / "app.py").read_text(), "x = 3\ny = 1\n")
 
 
 class LoginGatingTests(TmpDirCase):
@@ -734,10 +772,6 @@ class ConfigTests(TmpDirCase):
             self.assertTrue(config.load_config(root / name).agents, name)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 # --------------------------------------------------------------------------- #
 # Shared (Upstash) rate limiting
 # --------------------------------------------------------------------------- #
@@ -851,6 +885,14 @@ class ProviderConfigTests(unittest.TestCase):
                                             (ollama_provider, self.OLLAMA_OK, self.OLLAMA_HOST)):
             body = self.capture(provider, reply, credential)["body"]
             self.assertFalse({"output_config", "response_format", "format"} & set(body))
+
+    def test_dispatcher_passes_everything_on(self):
+        for name, reply, option in (("anthropic", self.ANTHROPIC_OK, "output_config"), ("openai", self.OPENAI_OK, "response_format"),
+                                    ("ollama", self.OLLAMA_OK, "format")):
+            by_name = types.SimpleNamespace(chat=functools.partial(providers.chat, name))
+            body = self.capture(by_name, reply, self.OLLAMA_HOST, schema={"type": "object"})["body"]
+            self.assertIn(option, body)
+            self.assertEqual((body["model"], body["messages"][-1]), ("m", {"role": "user", "content": "u"}))
 
     def test_timeout_override_applies_to_every_provider(self):
         with mock.patch.dict(os.environ, {"PROVIDER_TIMEOUT_SECONDS": "55"}):
@@ -998,3 +1040,7 @@ class CliTests(TmpDirCase):
             code, _, _ = self.run_cli("--config", cfg, "web", "--port", "5099")
         self.assertEqual(code, 0)
         self.assertEqual(run.call_args.kwargs["port"], 5099)
+
+
+if __name__ == "__main__":
+    unittest.main()

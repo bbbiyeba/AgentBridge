@@ -499,7 +499,9 @@ The providers are asked to enforce this shape too, so it doesn't depend on the
 prompt alone: Anthropic and OpenAI through structured outputs, and Ollama
 through its `format` option (this needs Ollama 0.5 or later). A reply that
 still arrives with the JSON inside a code block or some prose is parsed the
-same way as before.
+same way as before. An enforced reply also has `"unique": true` on each edit.
+It changes nothing; it's there because Anthropic's documentation warns that a
+list can stop after one item if the items end in long text.
 
 ## Project layout
 

@@ -34,9 +34,10 @@ Prefer "edits" for a file that already exists, so you only send what changes. Us
 new file, or to replace most of an existing one: it must be the FULL content, not a diff or a snippet.
 Give each file one entry, with "edits" or "content" but not both (null or [] for the unused one).
 Copy each "find" exactly from the file contents shown in the prompt, indentation included, with enough
-surrounding text that it appears exactly once in that file. Every "find" is looked up in the file as
-shown, not in the result of your other edits, and edits must not overlap. An empty "replace" deletes
-the text. If any "find" is missing from the file or appears more than once, the whole turn is rejected.
+surrounding text that it appears exactly once in that file; you can add "unique": true to an edit to
+confirm that you checked. Every "find" is looked up in the file as shown, not in the result of your
+other edits, and edits must not overlap. An empty "replace" deletes the text. If any "find" is missing
+from the file or appears more than once, the whole turn is rejected.
 Base your changes on the file contents shown in the prompt. Don't touch a file whose contents
 weren't shown (marked "not shown") unless you mean to replace it entirely.
 Use forward slashes in paths and never write outside the workspace root.
