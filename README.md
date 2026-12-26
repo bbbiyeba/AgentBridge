@@ -543,9 +543,10 @@ of the Python app at all, just living in the same repo for convenience.
 
 ## Notes and limitations
 
-- Single-process, no locking: this is built for one person driving turns
-  from the web UI or CLI, not concurrent orchestrators writing the same
-  mailboard.
+- Turns are applied one at a time, also when several workers, or the web UI
+  and the CLI, share a workspace. But turns that run at the same time all start
+  from the files as they were then, so one that sends a file's full `content`
+  replaces what another just wrote to it.
 - A reply that isn't valid JSON, or has a file entry that can't be applied as
   written (an edit whose `find` text doesn't match exactly once, for example),
   makes the turn fail with an error instead of silently guessing.
