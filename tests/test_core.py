@@ -1388,19 +1388,17 @@ class WorkerWatchTests(unittest.TestCase):
         self.assertEqual({c.args[0] for c in get.call_args_list}, {"http://h/api/next"})
 
     def test_server_without_the_next_endpoint(self):
-        missing = worker.WorkerError("http://h/api/next returned HTTP 404: Not Found", status=404)
         agents = [{"name": "architect"}, {"name": "reviewer"}]
         for state, expected in (
             ({"next_agent": "reviewer", "entries": [{}], "agents": agents}, "reviewer"),
             ({"next_agent": None, "entries": [], "agents": agents}, "architect"),
             ({"next_agent": None, "entries": [{}], "agents": agents}, None),
         ):
-            with mock.patch.object(worker, "_get", side_effect=[missing, state]) as get:
+            with mock.patch("urllib.request.urlopen", side_effect=[http_error(404), FakeResp(state)]) as get:
                 self.assertEqual(worker.whose_turn("http://h"), expected)
-            self.assertEqual(get.call_args.args[0], "http://h/api/state")
+            self.assertEqual([c.args[0] for c in get.call_args_list], ["http://h/api/next", "http://h/api/state"])
         # Any other error isn't a reason to ask for the whole state instead.
-        with mock.patch.object(worker, "_get", side_effect=worker.WorkerError("busy", status=503)) as get, \
-             self.assertRaises(worker.WorkerError):
+        with mock.patch("urllib.request.urlopen", side_effect=[http_error(503)]) as get, self.assertRaises(worker.WorkerError):
             worker.whose_turn("http://h")
         get.assert_called_once()
 
