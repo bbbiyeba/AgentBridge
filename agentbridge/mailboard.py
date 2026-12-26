@@ -54,6 +54,14 @@ class Mailboard:
                 finally:
                     fcntl.flock(lock_file, fcntl.LOCK_UN)
 
+    @contextmanager
+    def locked(self):
+        """The ledger, with every other writer kept out until the block ends.
+        Inside it, call append() with that ledger; without it, append() waits
+        for the lock itself."""
+        with self._locked():
+            yield self._read()
+
     def _read(self) -> dict:
         with self.path.open("r", encoding="utf-8") as f:
             return json.load(f)
@@ -96,23 +104,26 @@ class Mailboard:
         message: str,
         files: list[dict],
         handoff: str | None,
+        ledger: dict | None = None,
     ) -> dict:
-        with self._locked():
-            data = self._read()
-            entry = {
-                "id": len(data["entries"]) + 1,
-                "timestamp": _now(),
-                "agent": agent,
-                "provider": provider,
-                "model": model,
-                "message": message,
-                "files": files,
-                "handoff": handoff,
-            }
-            data["entries"].append(entry)
-            data["next_agent"] = handoff
-            self._write(data)
-            return entry
+        """`ledger` is for a caller inside locked(), which has it already."""
+        if ledger is None:
+            with self.locked() as ledger:
+                return self.append(agent, provider, model, message, files, handoff, ledger)
+        entry = {
+            "id": len(ledger["entries"]) + 1,
+            "timestamp": _now(),
+            "agent": agent,
+            "provider": provider,
+            "model": model,
+            "message": message,
+            "files": files,
+            "handoff": handoff,
+        }
+        ledger["entries"].append(entry)
+        ledger["next_agent"] = handoff
+        self._write(ledger)
+        return entry
 
     def state(self) -> dict:
         return self._read()
