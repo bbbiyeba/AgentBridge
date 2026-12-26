@@ -377,6 +377,19 @@ let replayIndex = 0;
 let playTimer = null;
 let lastDisplayKey = null;
 
+// Adds the entries this page doesn't have yet. Two polls can overlap and
+// bring the same one, hence the check on the id.
+function addEntries(entries) {
+  const newest = allEntries.length ? allEntries[allEntries.length - 1].id : 0;
+  allEntries = allEntries.concat(entries.filter((e) => e.id > newest));
+}
+
+function replaceEntries(entries) {
+  allEntries = entries;
+  replayIndex = Math.min(replayIndex, entries.length);
+  lastDisplayKey = null; // other entries, even if there are just as many
+}
+
 function setComposerEnabled() {
   const disabled = turnInFlight || replaying;
   document.querySelectorAll(".pick").forEach((b) => { b.disabled = disabled; });
@@ -445,9 +458,22 @@ replayPlay.addEventListener("click", () => {
 });
 
 // ---- polling ----
+let refreshesSent = 0;
+let refreshShown = 0;
+
 async function refresh() {
+  refreshesSent += 1;
+  const thisRefresh = refreshesSent;
   try {
-    const state = await api("/api/state");
+    // Only the entries after the last one here. If the server's entry with
+    // that id isn't the same one, its ledger was reset (or, on Vercel, this
+    // is another instance with its own), so start again from the full state.
+    const last = allEntries[allEntries.length - 1];
+    let state = await api(last ? `/api/state?since=${last.id}` : "/api/state");
+    const sameLedger = Boolean(last) && state.since_timestamp === last.timestamp;
+    if (state.ok && last && !sameLedger) state = await api("/api/state");
+    if (thisRefresh < refreshShown) return; // overtaken by a newer answer
+    refreshShown = thisRefresh;
     if (!state.ok) throw new Error(state.error);
     if (pollFailed) {
       pollFailed = false;
@@ -458,7 +484,8 @@ async function refresh() {
 
     renderTask(state.task);
     document.getElementById("file-tree").textContent = state.file_tree || "(workspace is an empty canvas, or just empty)";
-    allEntries = state.entries || [];
+    if (sameLedger) addEntries(state.entries || []);
+    else replaceEntries(state.entries || []);
     turnBadge.textContent = `${allEntries.length} turn${allEntries.length === 1 ? "" : "s"}`;
     renderDisplayed();
     await refreshAuthUI(state);

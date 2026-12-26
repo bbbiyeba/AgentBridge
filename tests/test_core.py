@@ -24,7 +24,7 @@ from email.utils import format_datetime
 from pathlib import Path
 from unittest import mock
 
-from agentbridge import auth, config, keystore, worker
+from agentbridge import auth, config, keystore, orchestrator, worker
 from agentbridge.config import AgentConfig, Config, Settings
 from agentbridge.mailboard import Mailboard
 from agentbridge.orchestrator import (
@@ -32,8 +32,10 @@ from agentbridge.orchestrator import (
     RESPONSE_SCHEMA,
     Orchestrator,
     apply_edits,
+    build_file_tree,
     parse_response,
     read_files,
+    scan,
 )
 from agentbridge.providers import ProviderError, anthropic_provider, ollama_provider, openai_provider
 from agentbridge.providers import http as provider_http
@@ -207,8 +209,6 @@ class OrchestratorTests(TmpDirCase):
         self.assertEqual(omitted, ["big.txt (50 chars, over the context budget)", "img.bin (binary)"])
 
     def test_agent_written_dotfiles_are_visible_but_tooling_dirs_are_not(self):
-        from agentbridge.orchestrator import build_file_tree
-
         self.orch.apply_turn("architect", "m", [{"path": ".gitignore", "content": "dist/\n"}], None)
         (self.ws / ".git").mkdir()
         (self.ws / ".git" / "HEAD").write_text("ref: refs/heads/main")
@@ -306,6 +306,56 @@ class PromptOrderTests(TmpDirCase):
         prepared = self.orch.prepare_turn("reviewer")
         self.assertEqual(prepared["user_prompt"].count("(none)"), 2)
         self.assertEqual(prepared["cache_points"], [prepared["user_prompt"].index("(none)")])
+
+
+class WorkspaceScanTests(TmpDirCase):
+    def setUp(self):
+        super().setUp()
+        self.config = make_config(self.tmp)
+        self.orch = Orchestrator(self.config, Mailboard(self.config.settings.mailboard_file))
+        self.ws = self.config.settings.workspace_dir
+
+    def write(self, *paths):
+        for path in paths:
+            (self.ws / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.ws / path).write_text(path)
+
+    def plain_scan(self):
+        """What scan() has to match: list everything, then drop what's ignored."""
+        return [p for p in sorted(self.ws.rglob("*")) if not set(p.relative_to(self.ws).parts) & orchestrator.IGNORED_DIRS]
+
+    def test_same_paths_in_the_same_order_as_listing_everything(self):
+        self.write("b.py", "a/z.py", "a.py", "a/b/c.py", "a-b/x", "A/x", "src/node_modules/p/i.js", ".git/HEAD", ".gitignore",
+                   "docs/venv", "venvs/x", "a/__pycache__/m.pyc")  # docs/venv is a file, hidden like the folder
+        (self.ws / "empty").mkdir()
+        try:
+            (self.ws / "link").symlink_to(self.ws / "a", target_is_directory=True)  # listed, but not entered
+        except OSError:
+            pass  # Windows without the privilege
+        paths = scan(self.ws)
+        self.assertEqual(paths, self.plain_scan())
+        names = [p.relative_to(self.ws).as_posix() for p in paths]
+        self.assertIn("empty", names)
+        self.assertNotIn("docs/venv", names)
+        self.assertFalse([n for n in names if n.startswith("link/")])
+
+    def test_ignored_folders_are_never_opened(self):
+        self.write("app.py", "node_modules/a/b/c.js", "src/.git/objects/x", "src/ok.py")
+        opened, real = [], os.scandir
+        with mock.patch("os.scandir", side_effect=lambda path: opened.append(Path(path).name) or real(path)):
+            self.orch.prepare_turn("architect")
+        self.assertEqual(sorted(opened), ["src", "ws"])  # and each of the others once
+
+    def test_tree_is_cut_off_at_the_limit(self):
+        self.write("a", "b", "c")
+        self.assertEqual(build_file_tree(self.ws, max_entries=4), "a (1 bytes)\nb (1 bytes)\nc (1 bytes)")
+        self.assertEqual(build_file_tree(self.ws, max_entries=2), "a (1 bytes)\nb (1 bytes)\n... (truncated)")
+
+    def test_ledger_is_read_once_per_prompt(self):
+        with mock.patch.object(Mailboard, "_read", autospec=True, side_effect=Mailboard._read) as read:
+            self.orch.prepare_turn()
+            self.orch.prepare_turn("reviewer")
+        self.assertEqual(read.call_count, 2)
 
 
 class EditTests(TmpDirCase):
@@ -568,6 +618,53 @@ class RouteTests(WebAppTests):
 
     def test_submit_disabled_on_public_deployment_without_token(self):
         self.assertEqual(self.client.post("/api/turn/submit", json={"agent": "architect"}).status_code, 403)
+
+
+class PollingTests(WebAppTests):
+    def turn(self, handoff=None):
+        return Orchestrator(self.config, self.mb).apply_turn("architect", "m", [], handoff)
+
+    def setUp(self):
+        super().setUp()
+        self.mb = Mailboard(self.config.settings.mailboard_file)
+
+    def state(self, query=""):
+        return self.client.get(f"/api/state{query}").get_json()
+
+    def test_since_returns_only_newer_entries(self):
+        for _ in range(3):
+            self.turn("reviewer")
+        full = self.state()
+        self.assertEqual([e["id"] for e in full["entries"]], [1, 2, 3])
+        self.assertNotIn("since_timestamp", full)  # unchanged without ?since
+        for since, expected in ((0, [1, 2, 3]), (1, [2, 3]), (3, [])):
+            newer = self.state(f"?since={since}")
+            self.assertEqual([e["id"] for e in newer["entries"]], expected)
+            timestamp = full["entries"][since - 1]["timestamp"] if since else None
+            self.assertEqual(newer, {**full, "entries": full["entries"][since:], "since_timestamp": timestamp})
+
+    def test_since_from_a_ledger_that_was_reset(self):
+        self.turn()
+        newer = self.state("?since=7")
+        self.assertEqual((newer["entries"], newer["since_timestamp"]), ([], None))
+
+    def test_since_has_to_be_a_number(self):
+        for bad in ("abc", "", "1.5", "9" * 5000):
+            resp = self.client.get(f"/api/state?since={bad}")
+            self.assertEqual(resp.status_code, 400, bad[:10])
+            self.assertIn("'since' must be", resp.get_json()["error"])
+
+    def test_next_says_whose_turn_it_is_and_nothing_else(self):
+        def next_up():
+            resp = self.client.get("/api/next")
+            self.assertEqual(set(resp.get_json()), {"ok", "next_agent"})
+            return resp.get_json()["next_agent"]
+
+        self.assertEqual(next_up(), "architect")  # nothing has happened yet: the first agent
+        self.turn("reviewer")
+        self.assertEqual(next_up(), "reviewer")
+        self.turn(None)
+        self.assertIsNone(next_up())  # the run ended, which isn't the first agent's cue
 
 
 class SubmitTokenTests(WebAppTests):
@@ -1130,14 +1227,15 @@ class _Stop(Exception):
 
 class WorkerWatchTests(unittest.TestCase):
     def test_watch_survives_errors_waits_its_turn_and_runs_it(self):
-        states = [
-            worker.WorkerError("server down"),                     # transient failure: logged, keeps polling
-            {"next_agent": "reviewer", "entries": [{}], "agents": [{"name": "architect"}]},  # not my turn
-            {"next_agent": "architect", "entries": [{}], "agents": [{"name": "architect"}]},  # my turn
+        answers = [
+            worker.WorkerError("server down"),  # transient failure: logged, keeps polling
+            {"ok": True, "next_agent": "reviewer"},  # not my turn
+            {"ok": True, "next_agent": None},  # nobody's turn
+            {"ok": True, "next_agent": "architect"},  # my turn
             _Stop(),
         ]
         ran = []
-        with mock.patch.object(worker, "_get", side_effect=states), \
+        with mock.patch.object(worker, "_get", side_effect=answers) as get, \
              mock.patch.object(worker, "run_one_turn", side_effect=lambda s, a: ran.append(a) or {"id": 7, "message": "m", "files": []}), \
              mock.patch.object(worker.time, "sleep") as sleep, \
              mock.patch("sys.stdout", new_callable=io.StringIO) as out, \
@@ -1147,11 +1245,28 @@ class WorkerWatchTests(unittest.TestCase):
         self.assertEqual(ran, ["architect"])
         self.assertIn("server down", err.getvalue())
         self.assertIn("[7] ran turn", out.getvalue())
-        self.assertEqual([c.args[0] for c in sleep.call_args_list], [3, 3])
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [3, 3, 3])
+        self.assertEqual({c.args[0] for c in get.call_args_list}, {"http://h/api/next"})
 
-    def test_first_agent_goes_first_on_an_empty_ledger(self):
-        states = [{"next_agent": None, "entries": [], "agents": [{"name": "architect"}]}, _Stop()]
-        with mock.patch.object(worker, "_get", side_effect=states), \
+    def test_server_without_the_next_endpoint(self):
+        missing = worker.WorkerError("http://h/api/next returned HTTP 404: Not Found", status=404)
+        agents = [{"name": "architect"}, {"name": "reviewer"}]
+        for state, expected in (
+            ({"next_agent": "reviewer", "entries": [{}], "agents": agents}, "reviewer"),
+            ({"next_agent": None, "entries": [], "agents": agents}, "architect"),
+            ({"next_agent": None, "entries": [{}], "agents": agents}, None),
+        ):
+            with mock.patch.object(worker, "_get", side_effect=[missing, state]) as get:
+                self.assertEqual(worker.whose_turn("http://h"), expected)
+            self.assertEqual(get.call_args.args[0], "http://h/api/state")
+        # Any other error isn't a reason to ask for the whole state instead.
+        with mock.patch.object(worker, "_get", side_effect=worker.WorkerError("busy", status=503)) as get, \
+             self.assertRaises(worker.WorkerError):
+            worker.whose_turn("http://h")
+        get.assert_called_once()
+
+    def test_failed_turn_is_reported_and_polling_goes_on(self):
+        with mock.patch.object(worker, "_get", side_effect=[{"ok": True, "next_agent": "architect"}, _Stop()]), \
              mock.patch.object(worker, "run_one_turn", side_effect=worker.WorkerError("provider down")) as run, \
              mock.patch.object(worker.time, "sleep"), mock.patch("sys.stdout", new_callable=io.StringIO), \
              mock.patch("sys.stderr", new_callable=io.StringIO) as err:

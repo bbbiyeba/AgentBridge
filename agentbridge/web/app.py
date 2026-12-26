@@ -157,7 +157,21 @@ def create_app(config: Config) -> Flask:
 
     @app.get("/api/state")
     def state():
+        """Everything the dashboard shows. With ?since=<entry id>, only the
+        entries after that one, plus that entry's timestamp: a ledger that
+        was reset starts again at 1, and the timestamp is how a page can tell
+        that the entries it holds are from another ledger (null if there's no
+        entry with that id)."""
         data = mailboard.state()
+        since = request.args.get("since")
+        if since is not None:
+            try:
+                since = int(since)
+            except ValueError:
+                raise BadRequest("'since' must be the id of a ledger entry") from None
+            entries = data.get("entries", [])
+            data["entries"] = [e for e in entries if e["id"] > since]
+            data["since_timestamp"] = next((e["timestamp"] for e in entries if e["id"] == since), None)
         data["ok"] = True
         data["agents"] = [
             {"name": a.name, "provider": a.provider, "model": a.model} for a in config.agents
@@ -172,6 +186,11 @@ def create_app(config: Config) -> Flask:
             config.settings.mailboard_file
         ).startswith("/tmp")
         return jsonify(data)
+
+    @app.get("/api/next")
+    def next_turn():
+        """Whose turn it is and nothing else, for workers to poll."""
+        return jsonify({"ok": True, "next_agent": orchestrator.next_up()})
 
     @app.get("/auth/login")
     def auth_login():

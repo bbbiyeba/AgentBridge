@@ -28,7 +28,12 @@ CREDENTIAL_ENV = {
 
 class WorkerError(RuntimeError):
     """Raised for anything that goes wrong talking to the hosted server or
-    running a turn locally."""
+    running a turn locally. `status` is the HTTP status, if that's what was
+    wrong."""
+
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
 
 
 def _request(req: urllib.request.Request | str, timeout: float) -> dict:
@@ -38,7 +43,7 @@ def _request(req: urllib.request.Request | str, timeout: float) -> dict:
             raw = resp.read()
     except urllib.error.HTTPError as e:
         detail = e.read().decode("utf-8", errors="replace")
-        raise WorkerError(f"{url} returned HTTP {e.code}: {detail}") from e
+        raise WorkerError(f"{url} returned HTTP {e.code}: {detail}", status=e.code) from e
     except TimeoutError as e:
         raise WorkerError(f"{url} didn't respond within {timeout}s") from e
     except (OSError, http.client.HTTPException, ValueError) as e:
@@ -123,6 +128,20 @@ def run_one_turn(server: str, agent_name: str) -> dict:
     return result["entry"]
 
 
+def whose_turn(server: str) -> str | None:
+    try:
+        return _get(f"{server}/api/next").get("next_agent")
+    except WorkerError as e:
+        if e.status != 404:
+            raise
+    # A server from before /api/next: work it out from the full state.
+    state = _get(f"{server}/api/state")
+    agents = state.get("agents")
+    if agents and not state.get("entries") and state.get("next_agent") is None:
+        return agents[0]["name"]
+    return state.get("next_agent")
+
+
 def watch(server: str, agent_name: str, poll_interval: float) -> None:
     server = server.rstrip("/")
     print(f"Watching {server} — will act as '{agent_name}' whenever it's that agent's turn.")
@@ -130,20 +149,10 @@ def watch(server: str, agent_name: str, poll_interval: float) -> None:
 
     while True:
         try:
-            state = _get(f"{server}/api/state")
+            is_my_turn = whose_turn(server) == agent_name
         except WorkerError as e:
             print(f"  ! {e}", file=sys.stderr)
-            time.sleep(poll_interval)
-            continue
-
-        next_agent = state.get("next_agent")
-        entries = state.get("entries") or []
-        agents = state.get("agents") or []
-        first_agent_name = agents[0]["name"] if agents else None
-        is_my_turn = next_agent == agent_name or (
-            not entries and next_agent is None and agent_name == first_agent_name
-        )
-
+            is_my_turn = False
         if not is_my_turn:
             time.sleep(poll_interval)
             continue

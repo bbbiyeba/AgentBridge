@@ -3,6 +3,7 @@
 import difflib
 import itertools
 import json
+import os
 import re
 from pathlib import Path
 
@@ -99,17 +100,21 @@ RESPONSE_SCHEMA = {
 IGNORED_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache"}
 
 
-def _ignored(rel_parts: tuple[str, ...]) -> bool:
-    return any(part in IGNORED_DIRS for part in rel_parts)
+def scan(root: Path) -> list[Path]:
+    """Everything in the workspace, sorted. Ignored directories are never
+    opened: node_modules alone can hold more than all the rest together."""
+    found = []
+    for folder, subfolders, files in os.walk(root):
+        subfolders[:] = [name for name in subfolders if name not in IGNORED_DIRS]
+        found += [Path(folder, name) for name in subfolders + files if name not in IGNORED_DIRS]
+    return sorted(found)
 
 
-def build_file_tree(root: Path, max_entries: int = 200) -> str:
+def build_file_tree(root: Path, max_entries: int = 200, paths: list[Path] | None = None) -> str:
+    """`paths` is the result of scan(root), if the caller already has it."""
     root = Path(root)
     lines: list[str] = []
-    for path in sorted(root.rglob("*")):
-        rel_parts = path.relative_to(root).parts
-        if _ignored(rel_parts):
-            continue
+    for path in scan(root) if paths is None else paths:
         rel = path.relative_to(root).as_posix()
         if path.is_dir():
             lines.append(f"{rel}/")
@@ -121,21 +126,16 @@ def build_file_tree(root: Path, max_entries: int = 200) -> str:
     return "\n".join(lines) if lines else "(empty)"
 
 
-def _visible_files(root: Path) -> list[Path]:
-    return [
-        p
-        for p in sorted(root.rglob("*"))
-        if p.is_file() and not _ignored(p.relative_to(root).parts)
-    ]
-
-
-def read_files(root: Path, budget: int, priority: list[str] | None = None) -> tuple[dict[str, str], list[str]]:
+def read_files(
+    root: Path, budget: int, priority: list[str] | None = None, paths: list[Path] | None = None
+) -> tuple[dict[str, str], list[str]]:
     """The workspace's text files, as {path: text}, within `budget`
     characters, and a note on each file left out. Paths in `priority`
     (recently changed) go first so the files an agent is most likely to
-    touch are the ones it actually sees."""
+    touch are the ones it actually sees. `paths` is as in build_file_tree."""
     root = Path(root)
-    files = {p.relative_to(root).as_posix(): p for p in _visible_files(root)}
+    paths = scan(root) if paths is None else paths
+    files = {p.relative_to(root).as_posix(): p for p in paths if p.is_file()}
     ordered = [r for r in dict.fromkeys(priority or []) if r in files]
     ordered += [r for r in files if r not in ordered]
 
@@ -297,24 +297,35 @@ class Orchestrator:
             raise ValueError(f"Path escapes the workspace root: {rel_path}")
         return target
 
+    def next_up(self) -> str | None:
+        """The agent a worker should act as now: the one last handed to, or
+        the first agent if nothing has happened yet. None when the last turn
+        ended the run."""
+        ledger = self.mailboard.state()
+        if not ledger.get("entries") and ledger.get("next_agent") is None:
+            return self.config.agents[0].name
+        return ledger.get("next_agent")
+
     def prepare_turn(self, agent_name: str | None = None) -> dict:
         """Build the prompt for the next turn, without calling any provider or
         touching the filesystem. Used both by take_turn() and by remote
         workers that want to make the LLM call themselves."""
+        # Read once, so that every part of the prompt is from the same moment.
+        ledger = self.mailboard.state()
         if agent_name:
             agent = self.config.get_agent(agent_name)
         else:
             # A next_agent saved by an older version (or a since-removed
             # agent) must not wedge every "next in queue" turn.
-            queued = self.mailboard.next_agent
-            agent = self._find_agent(queued) or self.config.agents[0]
+            agent = self._find_agent(ledger.get("next_agent")) or self.config.agents[0]
 
-        task = self.mailboard.task
-        entries = self.mailboard.entries()
+        task = ledger.get("task", "")
+        entries = ledger.get("entries", [])
         recent = entries[-self.config.settings.max_ledger_context :]
         recently_changed = [f["path"] for e in reversed(recent) for f in e.get("files", []) if "path" in f]
+        paths = scan(self.workspace)
         shown, omitted = read_files(
-            self.workspace, self.config.settings.max_file_context_chars, recently_changed
+            self.workspace, self.config.settings.max_file_context_chars, recently_changed, paths
         )
 
         # What stays the same from turn to turn comes first, because providers
@@ -329,7 +340,7 @@ class Orchestrator:
         stable += [files.pop(rel) for rel in settled]
         changing = [
             "" if settled else "(none)\n\n",
-            f"CURRENT WORKSPACE FILE TREE ({self.workspace}/):\n{build_file_tree(self.workspace)}\n\n",
+            f"CURRENT WORKSPACE FILE TREE ({self.workspace}/):\n{build_file_tree(self.workspace, paths=paths)}\n\n",
             "CONTENTS OF RECENTLY CHANGED FILES (latest change first):\n",
             "".join(files.values()) or "(none)\n\n",
             f"Not shown: {'; '.join(omitted)}\n\n" if omitted else "",

@@ -145,8 +145,8 @@ $env:ANTHROPIC_API_KEY = "sk-ant-..."   # stays on your machine, never sent to t
 python -m agentbridge worker --server https://your-host --agent architect
 ```
 
-This polls the hosted server and, whenever it's `architect`'s turn, fetches
-the prompt, calls Anthropic **directly from your machine** using your local
+This polls the hosted server (`GET /api/next`, which returns only whose turn
+it is) and, whenever it's `architect`'s turn, fetches the prompt, calls Anthropic **directly from your machine** using your local
 key, and posts just the result back. Add `--once` to run a single turn
 immediately regardless of whose turn it currently is (handy for testing, or
 for scripting a specific agent's turn from your own shell), or
