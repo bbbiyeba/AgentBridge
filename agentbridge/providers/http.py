@@ -21,7 +21,12 @@ MIN_ATTEMPT_SECONDS = 5
 
 
 class ProviderError(RuntimeError):
-    """Raised when a provider HTTP call fails or returns something unexpected."""
+    """Raised when a provider HTTP call fails or returns something unexpected.
+    `status` is the HTTP status, if the provider answered with an error."""
+
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
 
 
 def provider_timeout(default: float) -> float:
@@ -85,7 +90,7 @@ def post_json(url: str, body: dict, headers: dict, timeout: float = 120) -> dict
                 error += f" (tried {attempt} times)"
             if retry_after > 0:
                 error += f" (it asks for a wait of {math.ceil(retry_after)}s before the next try)"
-            raise ProviderError(error) from cause
+            raise ProviderError(error, status=getattr(cause, "code", None)) from cause
         time.sleep(wait)
         attempt += 1
     try:

@@ -61,6 +61,9 @@ def _json_object() -> dict:
 
 def create_app(config: Config) -> Flask:
     app = Flask(__name__)
+    # /api/turn/prepare includes a JSON schema, and providers write a reply's
+    # keys in the schema's order.
+    app.json.sort_keys = False
     # Trust the platform's proxy (Vercel, PythonAnywhere, etc.) for scheme,
     # host, and the real client IP (needed for rate limiting -- without
     # x_for, every request looks like it comes from the platform's internal
