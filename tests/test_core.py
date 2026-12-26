@@ -15,6 +15,7 @@ import itertools
 import json
 import os
 import re
+import shutil
 import socket
 import ssl
 import tempfile
@@ -356,6 +357,14 @@ class WorkspaceScanTests(TmpDirCase):
         self.write("a", "b", "c")
         self.assertEqual(build_file_tree(self.ws, max_entries=4), "a (1 bytes)\nb (1 bytes)\nc (1 bytes)")
         self.assertEqual(build_file_tree(self.ws, max_entries=2), "a (1 bytes)\nb (1 bytes)\n... (truncated)")
+
+    def test_file_deleted_after_the_scan_is_left_out(self):
+        self.write("a", "b", "c/d")
+        paths = scan(self.ws)
+        (self.ws / "a").unlink()
+        shutil.rmtree(self.ws / "c")
+        self.assertEqual(build_file_tree(self.ws, paths=paths), "b (1 bytes)")
+        self.assertEqual(read_files(self.ws, 100, paths=paths), ({"b": "b"}, []))
 
     def test_ledger_is_read_once_per_prompt(self):
         with mock.patch.object(Mailboard, "_read", autospec=True, side_effect=Mailboard._read) as read:
@@ -710,6 +719,20 @@ class PollingTests(WebAppTests):
         self.turn()
         newer = self.state("?since=7")
         self.assertEqual((newer["entries"], newer["since_timestamp"]), ([], None))
+
+    def test_since_after_entries_were_removed_by_hand(self):
+        # Entry 2 of 3 is gone, so the next one is number 3 again. A page that
+        # has the first number 3 has to notice that there's another.
+        times = iter(["t1", "t2", "t3", "t4"])
+        with mock.patch("agentbridge.mailboard._now", side_effect=lambda: next(times)):
+            for _ in range(3):
+                self.turn()
+            ledger = self.mb.state()
+            del ledger["entries"][1]
+            self.mb.path.write_text(json.dumps(ledger))
+            self.turn()
+        self.assertEqual([(e["id"], e["timestamp"]) for e in self.state()["entries"]], [(1, "t1"), (3, "t3"), (3, "t4")])
+        self.assertEqual(self.state("?since=3")["since_timestamp"], "t4")
 
     def test_since_has_to_be_a_number(self):
         for bad in ("abc", "", "1.5", "9" * 5000):

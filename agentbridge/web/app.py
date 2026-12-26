@@ -174,7 +174,7 @@ def create_app(config: Config) -> Flask:
                 raise BadRequest("'since' must be the id of a ledger entry") from None
             entries = data.get("entries", [])
             data["entries"] = [e for e in entries if e["id"] > since]
-            data["since_timestamp"] = next((e["timestamp"] for e in entries if e["id"] == since), None)
+            data["since_timestamp"] = next((e["timestamp"] for e in reversed(entries) if e["id"] == since), None)
         data["ok"] = True
         data["agents"] = [
             {"name": a.name, "provider": a.provider, "model": a.model} for a in config.agents

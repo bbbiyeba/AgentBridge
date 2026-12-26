@@ -119,10 +119,10 @@ def build_file_tree(root: Path, max_entries: int = 200, paths: list[Path] | None
     lines: list[str] = []
     for path in scan(root) if paths is None else paths:
         rel = path.relative_to(root).as_posix()
-        if path.is_dir():
-            lines.append(f"{rel}/")
-        else:
-            lines.append(f"{rel} ({path.stat().st_size} bytes)")
+        try:
+            lines.append(f"{rel}/" if path.is_dir() else f"{rel} ({path.stat().st_size} bytes)")
+        except OSError:
+            continue  # deleted since the scan
         if len(lines) >= max_entries:
             lines.append("... (truncated)")
             break
