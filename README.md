@@ -22,8 +22,9 @@ copy-pasting between them.
   contract, role, task, files nobody has changed lately) come first, and the
   parts that change every turn (recently changed files, ledger entries) come
   last. Providers charge less for the start of a prompt they have just seen,
-  so this lowers the cost of every turn after the first. For Claude it uses
-  Anthropic's [prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching).
+  so turns that follow each other closely get cheaper. For Claude it uses
+  Anthropic's [prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)
+  (see [Notes and limitations](#notes-and-limitations)).
 - **Web UI.** A local Flask app polls the ledger, shows per-file diffs, lets
   you edit the task, and trigger a turn for any configured agent (or "next in
   queue" to follow the last agent's handoff).
