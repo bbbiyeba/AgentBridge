@@ -1,5 +1,6 @@
 """The turn loop: pick an agent, give it context, apply its writes, log it, repeat."""
 
+import bisect
 import difflib
 import json
 import re
@@ -35,9 +36,10 @@ new file, or to replace most of an existing one: it must be the FULL content, no
 Give each file one entry, with "edits" or "content" but not both (null or [] for the unused one).
 Copy each "find" exactly from the file contents shown in the prompt, indentation included, with enough
 surrounding text that it appears exactly once in that file; you can add "unique": true to an edit to
-confirm that you checked. Every "find" is looked up in the file as shown, not in the result of your
-other edits, and edits must not overlap. An empty "replace" deletes the text. If any "find" is missing
-from the file or appears more than once, the whole turn is rejected.
+confirm that you checked. The line breaks next to the <file> and </file> tags aren't part of the file.
+Every "find" is looked up in the file as shown, not in the result of your other edits, and edits must
+not overlap. An empty "replace" deletes the text. If any "find" is missing from the file or appears
+more than once, the whole turn is rejected.
 Base your changes on the file contents shown in the prompt. Don't touch a file whose contents
 weren't shown (marked "not shown") unless you mean to replace it entirely.
 Use forward slashes in paths and never write outside the workspace root.
@@ -217,15 +219,6 @@ def parse_response(text) -> dict:
     return {"message": data["message"], "files": files, "handoff": handoff or None}
 
 
-def _find_pattern(find: str) -> re.Pattern:
-    """Matches `find` whichever line endings the file uses. Agents are shown
-    every file with plain \\n, so that's what they send back even for a file
-    that is \\r\\n on disk."""
-    lines = (re.escape(line) for line in NEWLINE_RE.split(find))
-    # The lookbehind stops the \n of a \r\n from counting as a second match.
-    return re.compile(r"(?:\r\n|\r|(?<!\r)\n)".join(lines))
-
-
 def _preview(text: str, limit: int = 80) -> str:
     return repr(text if len(text) <= limit else text[:limit] + "...")
 
@@ -237,8 +230,12 @@ def apply_edits(text: str, edits, path: str) -> str:
     else raises ValueError. Text outside the edits is left exactly as it is."""
     if not isinstance(edits, list):
         raise ValueError(f"{path}: 'edits' must be a list of objects with 'find' and 'replace'")
+    # Agents are shown every file with plain \n, whatever it has on disk, so
+    # that's the text to search. `crlf` is where in it one \n stands for \r\n.
+    shown = NEWLINE_RE.sub("\n", text)
+    crlf = [m.start() - n for n, m in enumerate(re.finditer("\r\n", text))]
     # Inserted lines get the ending most of the file uses.
-    newline = "\r\n" if text.count("\r\n") * 2 > text.count("\n") else "\n"
+    newline = max(("\n", "\r\n", "\r"), key=NEWLINE_RE.findall(text).count)
     changes = []
     for i, edit in enumerate(edits):
         where = f"{path}: edits[{i}]"
@@ -249,15 +246,15 @@ def apply_edits(text: str, edits, path: str) -> str:
             raise ValueError(f"{where} needs a non-empty string 'find'")
         if not isinstance(replace, str):
             raise ValueError(f"{where} needs a string 'replace'")
-        pattern = _find_pattern(find)
-        match = pattern.search(text)
-        if match is None:
+        find = NEWLINE_RE.sub("\n", find)
+        start = shown.find(find)
+        if start < 0:
             raise ValueError(f"{where}: 'find' text isn't in the file: {_preview(find)}")
         # From one character on, not from the end of the match, so that
         # overlapping matches ("aa" in "aaa") count as ambiguous too.
-        if pattern.search(text, match.start() + 1):
+        if shown.find(find, start + 1) >= 0:
             raise ValueError(f"{where}: 'find' text appears more than once in the file: {_preview(find)}")
-        changes.append((match.start(), match.end(), i, NEWLINE_RE.sub(newline, replace)))
+        changes.append((start, start + len(find), i, NEWLINE_RE.sub(newline, replace)))
 
     changes.sort()
     for (_, end, a, _), (start, _, b, _) in zip(changes, changes[1:]):
@@ -265,16 +262,15 @@ def apply_edits(text: str, edits, path: str) -> str:
             raise ValueError(f"{path}: edits[{min(a, b)}] and edits[{max(a, b)}] change overlapping text")
     parts, position = [], 0
     for start, end, _, replacement in changes:
+        start, end = (at + bisect.bisect_left(crlf, at) for at in (start, end))
         parts += [text[position:start], replacement]
         position = end
     return "".join(parts) + text[position:]
 
 
 def diff_for(old: str | None, new: str, path: str) -> str:
-    # Reading a file as text turns every line ending into \n, so `new` has to
-    # match or each line of a \r\n file would show up as changed.
     old_lines = (old or "").splitlines(keepends=True)
-    new_lines = NEWLINE_RE.sub("\n", new).splitlines(keepends=True)
+    new_lines = new.splitlines(keepends=True)
     diff = difflib.unified_diff(old_lines, new_lines, fromfile=f"a/{path}", tofile=f"b/{path}")
     return "".join(diff)
 
@@ -333,6 +329,9 @@ class Orchestrator:
             "agent": {"name": agent.name, "provider": agent.provider, "model": agent.model},
             "system": system,
             "user_prompt": user_prompt,
+            # Sent along so that a worker never has its provider enforce a
+            # format that this server, perhaps another version, can't apply.
+            "schema": RESPONSE_SCHEMA,
         }
 
     def apply_turn(
@@ -365,6 +364,10 @@ class Orchestrator:
                 old_content = target.read_text(encoding="utf-8", errors="replace") if target.exists() else None
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(content, encoding="utf-8", newline=newline)
+                if newline is not None:
+                    # As read_text did with the old content, or every line of
+                    # an edited \r\n file would show up as changed.
+                    content = NEWLINE_RE.sub("\n", content)
                 applied.append(
                     {
                         "path": target.relative_to(root).as_posix(),
@@ -415,6 +418,10 @@ class Orchestrator:
                 raise ValueError(f"{rel} is a directory, not a file")
             if target in seen:
                 raise ValueError(f"{rel} appears more than once in this turn")
+            if not content and not edits and "edits" in f and target.is_file() and target.stat().st_size:
+                # An enforced reply always has both keys, so an agent may well
+                # mean "no change" by this.
+                raise ValueError(f"files[{i}] ({rel}) has empty 'content' and no 'edits', which would erase the file")
             for parent in target.parents:
                 if parent == root:
                     break
@@ -470,7 +477,7 @@ class Orchestrator:
             prepared["system"],
             [{"role": "user", "content": prepared["user_prompt"]}],
             credential=credential,
-            schema=RESPONSE_SCHEMA,
+            schema=prepared["schema"],
         )
         parsed = parse_response(raw)
 

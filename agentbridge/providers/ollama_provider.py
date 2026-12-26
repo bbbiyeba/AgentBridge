@@ -3,6 +3,7 @@ import os
 from .http import ProviderError, post_json, provider_timeout
 
 DEFAULT_HOST = "http://localhost:11434"
+SCHEMA_OPTION = "format"
 
 
 def chat(
@@ -18,7 +19,7 @@ def chat(
     if schema:
         # Ollama 0.5+. The older "format": "json" only promises valid JSON,
         # not JSON with the right keys.
-        body["format"] = schema
+        body[SCHEMA_OPTION] = schema
     # Local models are slow, hence the longer default.
     data = post_json(f"{host}/api/chat", body, headers={}, timeout=provider_timeout(300))
     try:

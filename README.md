@@ -46,8 +46,8 @@ $env:OPENAI_API_KEY = "sk-..."
 $env:OLLAMA_HOST = "http://localhost:11434"   # optional, this is the default
 ```
 
-Ollama itself (0.5 or later) needs to be running locally (`ollama serve`)
-with the model you referenced in `config.yaml` pulled (`ollama pull llama3`).
+Ollama itself needs to be running locally (`ollama serve`) with the model
+you referenced in `config.yaml` pulled (`ollama pull llama3`).
 
 ## Run
 
@@ -130,7 +130,7 @@ Instead of sending your key to the hosted server at all, you can run a
 turn's provider call on your own machine and only send the (non-secret)
 result up to the shared server. The server exposes two endpoints for this:
 `GET /api/turn/prepare` returns the prompt for a turn (task, ledger, file
-tree — nothing secret), and `POST /api/turn/submit` accepts the finished
+tree — nothing secret) and the reply format to ask for, and `POST /api/turn/submit` accepts the finished
 result (message, files, handoff — also nothing secret) and applies it to
 the shared workspace and ledger. Neither endpoint ever sees an API key.
 
@@ -497,11 +497,16 @@ an automatic `run`.
 
 The providers are asked to enforce this shape too, so it doesn't depend on the
 prompt alone: Anthropic and OpenAI through structured outputs, and Ollama
-through its `format` option (this needs Ollama 0.5 or later). A reply that
-still arrives with the JSON inside a code block or some prose is parsed the
-same way as before. An enforced reply also has `"unique": true` on each edit.
-It changes nothing; it's there because Anthropic's documentation warns that a
-list can stop after one item if the items end in long text.
+through its `format` option. If a model doesn't support that, or Ollama is
+older than 0.5, the request is sent again without it. A reply that still
+arrives with the JSON inside a code block or some prose is parsed the same way
+as before.
+
+An enforced reply has every key every time, because that's all the strict modes
+allow: both `content` and `edits`, with `null` or `[]` for the unused one, and
+`"unique": true` on each edit. That flag changes nothing. It's there because
+Anthropic's documentation warns that a list can stop after one item if the
+items end in long text.
 
 ## Project layout
 
@@ -541,9 +546,9 @@ of the Python app at all, just living in the same repo for convenience.
 - Single-process, no locking: this is built for one person driving turns
   from the web UI or CLI, not concurrent orchestrators writing the same
   mailboard.
-- A reply that doesn't fit the response contract makes the turn fail with an
-  error instead of silently guessing. That includes JSON that can't be parsed
-  and an edit whose `find` text doesn't match exactly once.
+- A reply that isn't valid JSON, or has a file entry that can't be applied as
+  written (an edit whose `find` text doesn't match exactly once, for example),
+  makes the turn fail with an error instead of silently guessing.
 - No sandboxing of file writes beyond staying inside `workspace/`. Don't
   point an agent at a task that requires running arbitrary shell commands —
   this tool only ever writes files it's told to write.

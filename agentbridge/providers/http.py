@@ -8,7 +8,12 @@ import urllib.request
 
 
 class ProviderError(RuntimeError):
-    """Raised when a provider HTTP call fails or returns something unexpected."""
+    """Raised when a provider HTTP call fails or returns something unexpected.
+    `status` is the HTTP status, if the provider answered with an error."""
+
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
 
 
 def provider_timeout(default: float) -> float:
@@ -44,7 +49,7 @@ def post_json(url: str, body: dict, headers: dict, timeout: float = 120) -> dict
             raw = resp.read()
     except urllib.error.HTTPError as e:
         detail = e.read().decode("utf-8", errors="replace")
-        raise ProviderError(f"{url} returned HTTP {e.code}: {detail}") from e
+        raise ProviderError(f"{url} returned HTTP {e.code}: {detail}", status=e.code) from e
     except TimeoutError as e:
         # A slow generation that outlasts `timeout` raises a bare
         # TimeoutError, which URLError doesn't cover.

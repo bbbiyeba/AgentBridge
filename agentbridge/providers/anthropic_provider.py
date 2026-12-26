@@ -4,6 +4,7 @@ from .http import ProviderError, post_json, provider_timeout
 
 API_URL = "https://api.anthropic.com/v1/messages"
 ANTHROPIC_VERSION = "2023-06-01"
+SCHEMA_OPTION = "output_config"
 # A turn can return the full content of every file it touches, so 4096 tokens
 # (~16KB) truncated multi-file turns mid-JSON. 16000 is the recommended
 # ceiling for a non-streaming request; see the stop_reason check below.
@@ -29,7 +30,7 @@ def chat(
     }
     if schema:
         # Not a forced tool call: newer models reject forcing one with a 400.
-        body["output_config"] = {"format": {"type": "json_schema", "schema": schema}}
+        body[SCHEMA_OPTION] = {"format": {"type": "json_schema", "schema": schema}}
     headers = {
         "x-api-key": api_key,
         "anthropic-version": ANTHROPIC_VERSION,

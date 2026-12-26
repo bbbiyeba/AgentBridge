@@ -11,11 +11,13 @@ import base64
 import functools
 import http.client
 import io
+import itertools
 import json
 import os
 import re
 import tempfile
 import threading
+import time
 import types
 import unittest
 import urllib.error
@@ -352,10 +354,31 @@ class EditTests(TmpDirCase):
                 {"path": "app.py", "content": unused, "edits": [{"find": "return 1", "replace": "return 10", "unique": True}]},
             ], None)
             self.assertEqual((self.ws / "app.py").read_text(), self.APP.replace("return 1", "return 10"))
-        for content in ("print(1)\n", ""):
-            for unused in ([], None):
-                self.orch.apply_turn("architect", "m", [{"path": "new.py", "content": content, "edits": unused}], None)
-                self.assertEqual((self.ws / "new.py").read_text(), content)
+        for n, (content, unused) in enumerate(itertools.product(("print(1)\n", ""), ([], None))):
+            self.orch.apply_turn("architect", "m", [{"path": f"new{n}.py", "content": content, "edits": unused}], None)
+            self.assertEqual((self.ws / f"new{n}.py").read_text(), content)
+
+    def test_two_empty_keys_do_not_erase_a_file(self):
+        for unused in ([], None):
+            self.assert_rejected([{"path": "app.py", "content": "", "edits": unused}], "would erase the file")
+        self.orch.apply_turn("architect", "m", [{"path": "app.py", "content": ""}], None)  # what this always meant
+        self.assertEqual((self.ws / "app.py").read_text(), "")
+        self.orch.apply_turn("architect", "m", [{"path": "app.py", "content": "", "edits": []}], None)  # nothing to erase
+
+    def test_file_text_is_exactly_what_is_between_the_tags(self):
+        # The contract tells agents that the line breaks next to the tags
+        # aren't part of the file, since a "find" with one too many is refused.
+        for text in ("first\nlast", "first\nlast\n"):
+            (self.ws / "app.py").write_text(text)
+            self.assertIn(f'<file path="app.py">\n{text}\n</file>', self.orch.prepare_turn("architect")["user_prompt"])
+        (self.ws / "app.py").write_text("first\nlast")
+        self.assert_edits_rejected([{"find": "last\n", "replace": "end\n"}], "isn't in the file")
+
+    def test_repetitive_text_does_not_slow_the_search_down(self):
+        start = time.perf_counter()
+        with self.assertRaisesRegex(ValueError, "isn't in the file"):
+            apply_edits("\n" * 60_000, [{"find": "\n" * 8_000 + "x", "replace": ""}], "f")
+        self.assertLess(time.perf_counter() - start, 2)  # milliseconds, but 9 s with a backtracking search
 
     def test_line_endings_outside_the_edit_are_untouched(self):
         # Agents see every file with \n, so that's what "find" contains.
@@ -367,6 +390,7 @@ class EditTests(TmpDirCase):
         (self.ws / "mixed.txt").write_bytes(b"a\r\nb\nc\nd\n")
         self.orch.apply_turn("architect", "m", [{"path": "mixed.txt", "edits": [{"find": "c", "replace": "c1\r\nc2"}]}], None)
         self.assertEqual((self.ws / "mixed.txt").read_bytes(), b"a\r\nb\nc1\nc2\nd\n")
+        self.assertEqual(apply_edits("a\rb\rc", [{"find": "b", "replace": "1\n2"}], "f"), "a\r1\r2\rc")
         # The \n inside a \r\n is not a second match for a leading newline.
         self.assertEqual(apply_edits("a\r\nb\r\n", [{"find": "\nb", "replace": "\nB"}], "f"), "a\r\nB\r\n")
 
@@ -513,6 +537,12 @@ class RouteTests(WebAppTests):
     def test_logout_is_post_only(self):
         self.assertEqual(self.client.get("/auth/logout").status_code, 405)
         self.assertEqual(self.client.post("/auth/logout", json={}).status_code, 200)
+
+    def test_prepare_includes_the_reply_format_for_workers(self):
+        prepared = self.client.get("/api/turn/prepare").get_json()
+        # Compared as text: the order of the keys is part of the format, as
+        # providers write a reply's keys in that order.
+        self.assertEqual(json.dumps(prepared["schema"]), json.dumps(RESPONSE_SCHEMA))
 
     def test_submit_disabled_on_public_deployment_without_token(self):
         self.assertEqual(self.client.post("/api/turn/submit", json={"agent": "architect"}).status_code, 403)
@@ -704,25 +734,39 @@ class WorkerTests(unittest.TestCase):
             with mock.patch("urllib.request.urlopen", effect), self.assertRaises(worker.WorkerError):
                 worker._get("http://h/api/state")
 
-    def test_full_turn_against_fake_server(self):
+    def run_turn(self, files, **prepared):
+        """One turn against a fake server that answers prepare with `prepared`.
+        Returns what was submitted and how the provider was called."""
         posted = {}
 
         def server(req, timeout=None):
             url = req if isinstance(req, str) else req.full_url
             if "/prepare" in url:
                 return FakeResp({"ok": True, "agent": {"name": "architect", "provider": "anthropic", "model": "m"},
-                                 "system": "s", "user_prompt": "u"})
+                                 "system": "s", "user_prompt": "u", **prepared})
             posted.update(json.loads(req.data))
             return FakeResp({"ok": True, "entry": {"id": 1}})
 
-        files = [{"path": "a.py", "content": None, "edits": [{"find": "a", "replace": "b", "unique": True}]}]
         with mock.patch("urllib.request.urlopen", server), \
              mock.patch("agentbridge.worker.chat", return_value=json.dumps({"message": "done", "files": files})) as chat, \
              mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "k"}):
             self.assertEqual(worker.run_one_turn("http://h", "architect"), {"id": 1})
+        return posted, chat.call_args
+
+    def test_full_turn_against_fake_server(self):
+        files = [{"path": "a.py", "content": None, "edits": [{"find": "a", "replace": "b", "unique": True}]}]
+        posted, call = self.run_turn(files, schema={"type": "object"})
         self.assertEqual(posted["message"], "done")
         self.assertEqual(posted["files"], files)
-        self.assertEqual(chat.call_args.kwargs["schema"], RESPONSE_SCHEMA)
+        self.assertEqual(call.kwargs["schema"], {"type": "object"})
+
+    def test_older_server_that_knows_nothing_of_edits(self):
+        # It would write an empty file for {"content": "", "edits": [...]}, so
+        # the provider must not be made to reply in that form.
+        files = [{"path": "a.py", "content": "x"}]
+        posted, call = self.run_turn(files)
+        self.assertEqual(posted["files"], files)
+        self.assertIsNone(call.kwargs["schema"])
 
 
 class AuthTests(unittest.TestCase):
@@ -885,6 +929,44 @@ class ProviderConfigTests(unittest.TestCase):
                                             (ollama_provider, self.OLLAMA_OK, self.OLLAMA_HOST)):
             body = self.capture(provider, reply, credential)["body"]
             self.assertFalse({"output_config", "response_format", "format"} & set(body))
+
+    def requests_made(self, name, replies, schema):
+        """The request bodies sent for one chat() call that gets `replies`,
+        and what the call returned or raised."""
+        bodies, replies = [], iter(replies)
+
+        def fake(req, timeout=None):
+            bodies.append(json.loads(req.data))
+            reply = next(replies)
+            if isinstance(reply, Exception):
+                raise reply
+            return FakeResp(reply)
+
+        with mock.patch("urllib.request.urlopen", fake):
+            try:
+                result = providers.chat(name, "m", "s", [{"role": "user", "content": "u"}], credential=self.OLLAMA_HOST, schema=schema)
+            except ProviderError as e:
+                result = e
+        return bodies, result
+
+    def test_asks_without_the_schema_if_the_option_is_refused(self):
+        for name, reply, option, refusal in (
+            ("anthropic", self.ANTHROPIC_OK, "output_config", b"output_config.format: not supported by this model"),
+            ("openai", self.OPENAI_OK, "response_format", b"'response_format' of type 'json_schema' is not supported with this model"),
+            ("ollama", self.OLLAMA_OK, "format", b"cannot unmarshal object into Go struct field ChatRequest.format of type string"),
+        ):
+            bodies, result = self.requests_made(name, [http_error(400, refusal), reply], {"type": "object"})
+            self.assertEqual(result, "{}")
+            first, second = bodies
+            self.assertIn(option, first)
+            del first[option]
+            self.assertEqual(first, second)
+            # Any other error is final, and so is this one without a schema.
+            for error, schema in ((http_error(400, b"prompt is too long"), {"type": "object"}),
+                                  (http_error(401, refusal), {"type": "object"}), (http_error(400, refusal), None)):
+                bodies, result = self.requests_made(name, [error, reply], schema)
+                self.assertEqual(len(bodies), 1)
+                self.assertIsInstance(result, ProviderError)
 
     def test_dispatcher_passes_everything_on(self):
         for name, reply, option in (("anthropic", self.ANTHROPIC_OK, "output_config"), ("openai", self.OPENAI_OK, "response_format"),
