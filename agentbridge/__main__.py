@@ -4,6 +4,7 @@ import sys
 from .config import load_config
 from .mailboard import Mailboard
 from .orchestrator import Orchestrator
+from .providers import ProviderError
 
 
 def cmd_run(args: argparse.Namespace) -> None:
@@ -18,12 +19,17 @@ def cmd_run(args: argparse.Namespace) -> None:
         )
         sys.exit(1)
 
-    orchestrator = Orchestrator(config, mailboard)
-    results = orchestrator.run(max_turns=args.turns, start_agent=args.agent)
-    for entry in results:
+    def show(entry: dict) -> None:
         print(f"[{entry['id']}] {entry['agent']}: {entry['message']}")
         for f in entry["files"]:
             print(f"    {f['action']}: {f['path']}")
+
+    orchestrator = Orchestrator(config, mailboard)
+    try:
+        orchestrator.run(max_turns=args.turns, start_agent=args.agent, on_turn=show)
+    except (ProviderError, KeyError, ValueError, OSError) as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
 
 
 def cmd_web(args: argparse.Namespace) -> None:

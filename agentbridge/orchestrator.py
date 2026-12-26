@@ -289,8 +289,19 @@ class Orchestrator:
 
     def _resolve_in_workspace(self, rel_path: str) -> Path:
         root = self.workspace.resolve()
-        target = (self.workspace / rel_path.lstrip("/")).resolve()
-        if target != root and root not in target.parents:
+        try:
+            target = (self.workspace / rel_path.lstrip("/")).resolve()
+            inside = target == root or root in target.parents
+            if inside:
+                target.stat()
+        except (FileNotFoundError, NotADirectoryError):
+            pass  # doesn't exist yet
+        except (OSError, ValueError, RuntimeError) as e:
+            # A name that's too long, a NUL, half a surrogate pair, or a loop
+            # of symlinks (a RuntimeError before Python 3.13).
+            reason = getattr(e, "strerror", None) or "invalid name"
+            raise ValueError(f"{rel_path!r} can't be used as a path: {reason}") from None
+        if not inside:
             raise ValueError(f"Path escapes the workspace root: {rel_path}")
         return target
 
@@ -356,7 +367,6 @@ class Orchestrator:
         agent = self.config.get_agent(agent_name)
         if not isinstance(message, str):
             raise ValueError("'message' must be a string")
-        writes = self._validate_files(files)
 
         # Models often get the case wrong ("Reviewer"); an unknown name is
         # dropped (and noted) rather than stored, since a stored bad name
@@ -366,37 +376,42 @@ class Orchestrator:
             message = f"{message}\n(handoff to {handoff!r} ignored: no agent by that name)"
         handoff = next_agent.name if next_agent else None
 
-        root = self.workspace.resolve()
-        applied = []
-        try:
-            for target, rel, content, newline in writes:
-                old_content = target.read_text(encoding="utf-8", errors="replace") if target.exists() else None
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(content, encoding="utf-8", newline=newline)
-                if newline is not None:
-                    # As read_text did with the old content, or every line of
-                    # an edited \r\n file would show up as changed.
-                    content = NEWLINE_RE.sub("\n", content)
-                applied.append(
-                    {
-                        "path": target.relative_to(root).as_posix(),
-                        "action": "modified" if old_content is not None else "created",
-                        "diff": diff_for(old_content, content, rel),
-                    }
-                )
-        finally:
-            # Even if a write fails partway (disk full), whatever did land on
-            # disk gets a ledger entry, so the workspace never changes
-            # without a record of it.
-            if applied or not writes:
-                entry = self.mailboard.append(
-                    agent=agent.name,
-                    provider=agent.provider,
-                    model=agent.model,
-                    message=message,
-                    files=applied,
-                    handoff=handoff,
-                )
+        # One turn at a time from here on: an edit is worked out from the file
+        # as it is, so another turn mustn't be halfway through writing it, or
+        # change it before this one does.
+        with self.mailboard.locked() as ledger:
+            root = self.workspace.resolve()
+            writes, applied = self._validate_files(files), []
+            try:
+                for target, rel, content, newline in writes:
+                    old_content = target.read_text(encoding="utf-8", errors="replace") if target.exists() else None
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(content, encoding="utf-8", newline=newline)
+                    if newline is not None:
+                        # As read_text did with the old content, or every line of
+                        # an edited \r\n file would show up as changed.
+                        content = NEWLINE_RE.sub("\n", content)
+                    applied.append(
+                        {
+                            "path": target.relative_to(root).as_posix(),
+                            "action": "modified" if old_content is not None else "created",
+                            "diff": diff_for(old_content, content, rel),
+                        }
+                    )
+            finally:
+                # Even if a write fails partway (disk full), whatever did land on
+                # disk gets a ledger entry, so the workspace never changes
+                # without a record of it.
+                if applied or not writes:
+                    entry = self.mailboard.append(
+                        agent=agent.name,
+                        provider=agent.provider,
+                        model=agent.model,
+                        message=message,
+                        files=applied,
+                        handoff=handoff,
+                        ledger=ledger,
+                    )
         return entry
 
     def _validate_files(self, files) -> list[tuple[Path, str, str, str | None]]:
@@ -462,6 +477,8 @@ class Orchestrator:
             text = target.read_bytes().decode("utf-8")
         except UnicodeDecodeError:
             raise ValueError(f"{rel} is a binary file, so it can't be edited as text") from None
+        except OSError as e:
+            raise ValueError(f"{rel} can't be read, so it can't be edited: {e.strerror or e}") from None
         return apply_edits(text, edits, rel)
 
     def take_turn(self, agent_name: str | None = None, credentials: dict[str, str] | None = None) -> dict:
@@ -493,7 +510,8 @@ class Orchestrator:
 
         return self.apply_turn(agent["name"], parsed["message"], parsed["files"], parsed.get("handoff"))
 
-    def run(self, max_turns: int | None = None, start_agent: str | None = None) -> list[dict]:
+    def run(self, max_turns: int | None = None, start_agent: str | None = None, on_turn=None) -> list[dict]:
+        """`on_turn` is called with each turn's ledger entry as it finishes."""
         if max_turns is None:
             max_turns = self.config.settings.max_turns
         results = []
@@ -501,6 +519,8 @@ class Orchestrator:
         for _ in range(max_turns):
             entry = self.take_turn(next_agent)
             results.append(entry)
+            if on_turn:
+                on_turn(entry)
             next_agent = entry.get("handoff")
             if not next_agent:
                 break

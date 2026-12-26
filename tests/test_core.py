@@ -348,6 +348,76 @@ class EditTests(TmpDirCase):
         changed = [line for line in entry["files"][0]["diff"].splitlines() if line[0] in "+-" and line[:3] not in ("+++", "---")]
         self.assertEqual(changed, ["-    return 1", "+    return 10"])
 
+    def test_edit_waits_for_a_turn_that_is_halfway_through_writing_the_file(self):
+        # It would otherwise find its text in the half that's there already,
+        # and save that half as the whole file.
+        real, halfway = Path.write_text, threading.Event()
+
+        def slow_write(path, text, **kwargs):
+            real(path, text[: len(text) // 2], **kwargs)
+            halfway.set()
+            time.sleep(0.05)
+            return real(path, text, **kwargs)
+
+        with mock.patch.object(Path, "write_text", slow_write):
+            other = threading.Thread(target=self.orch.apply_turn, args=(
+                "architect", "m", [{"path": "app.py", "content": self.APP + "# end\n"}], None))
+            other.start()
+            self.assertTrue(halfway.wait(5))
+            self.orch.apply_turn("reviewer", "m", [{"path": "app.py", "edits": [{"find": "import os", "replace": "import re"}]}], None)
+            other.join()
+        self.assertEqual((self.ws / "app.py").read_text(), self.APP.replace("import os", "import re") + "# end\n")
+        self.assertEqual([e["agent"] for e in self.mb.entries()], ["architect", "reviewer"])
+
+    def test_simultaneous_edits_of_one_file_all_land(self):
+        lines = [f"line {n:02}\n" for n in range(12)]
+        (self.ws / "b.txt").write_text("".join(lines))
+        start = threading.Barrier(len(lines))
+
+        def edit(line):
+            start.wait()
+            self.orch.apply_turn("architect", "m", [{"path": "b.txt", "edits": [{"find": line, "replace": line.upper()}]}], None)
+
+        threads = [threading.Thread(target=edit, args=(line,)) for line in lines]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual((self.ws / "b.txt").read_text(), "".join(lines).upper())
+        self.assertEqual(len(self.mb.entries()), 12)
+
+    def test_write_that_fails_halfway_is_recorded_and_frees_the_ledger(self):
+        real = Path.write_text
+
+        def disk_full(path, *args, **kwargs):
+            if path.name == "b.txt":
+                raise OSError(28, "No space left on device")
+            return real(path, *args, **kwargs)
+
+        files = [{"path": "a.txt", "content": "1"}, {"path": "b.txt", "content": "1"}]
+        with mock.patch.object(Path, "write_text", disk_full), self.assertRaises(OSError):
+            self.orch.apply_turn("architect", "half", files, None)
+        self.assertEqual([f["path"] for f in self.mb.entries()[0]["files"]], ["a.txt"])
+        self.orch.apply_turn("architect", "again", files, None)
+        self.assertEqual([len(e["files"]) for e in self.mb.entries()], [1, 2])
+
+    def test_unusable_path_is_named_and_stops_the_turn(self):
+        (self.ws / "loop").symlink_to("loop")
+        good = {"path": "good.txt", "content": "x"}
+        for path in ("nul\0", "half a pair \ud800", "x" * 300, "loop"):
+            with self.subTest(path=path[:20]):
+                self.assert_rejected([good, {"path": path, "content": "x"}], re.escape(f"{path!r} can't be used as a path: "))
+        with self.assertRaises(ValueError) as caught:
+            self.orch._resolve_in_workspace("x" * 300)
+        self.assertNotIn(str(self.tmp), str(caught.exception))
+        # Nothing outside the workspace is looked at, whatever it's called.
+        self.assert_rejected([{"path": "../" + "x" * 300, "content": "x"}], "escapes the workspace")
+
+    def test_edit_of_an_unreadable_file(self):
+        with mock.patch.object(Path, "read_bytes", side_effect=PermissionError(13, "Permission denied")):
+            with self.assertRaisesRegex(ValueError, "app.py can't be read, so it can't be edited: Permission denied"):
+                self.orch.apply_turn("architect", "m", [{"path": "app.py", "edits": [{"find": "import os", "replace": ""}]}], None)
+
     def test_several_edits_are_matched_against_the_original_in_any_order(self):
         # The first edit's replacement contains the second one's find text,
         # and the last edit deletes. None of that may affect the matching.
@@ -1297,6 +1367,14 @@ class CliTests(TmpDirCase):
             f"settings:\n  workspace_dir: {self.tmp / 'ws'}\n  mailboard_file: {self.tmp / 'mb.json'}\n"
         )
         return str(path)
+
+    def test_run_shows_the_finished_turns_when_a_later_one_is_rejected(self):
+        replies = ['{"message": "first", "files": [{"path": "a.txt", "content": "x"}], "handoff": "architect"}',
+                   '{"message": "second", "files": [{"path": "a.txt", "edits": [{"find": "y", "replace": "z"}]}]}']
+        with mock.patch("agentbridge.orchestrator.chat", side_effect=replies):
+            code, out, err = self.run_cli("--config", self.write_config(), "run", "--task", "t")
+        self.assertEqual((code, out), (1, "[1] architect: first\n    created: a.txt\n"))
+        self.assertRegex(err, "^Error: a.txt: .*isn't in the file")
 
     def test_integrations_status_hides_secrets(self):
         code, out, _ = self.run_cli("integrations", env={"GITHUB_USERNAME": "bbbiyeba", "FIGMA_TOKEN": "figd_secret"})
