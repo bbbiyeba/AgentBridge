@@ -12,6 +12,7 @@ from .providers import chat
 # Non-greedy and tried block by block: a reply can contain several fenced
 # blocks, or file contents that themselves contain ``` fences.
 FENCE_RE = re.compile(r"```(?:json)?[ \t]*\n?(.*?)```", re.DOTALL)
+NEWLINE_RE = re.compile(r"\r\n|\r|\n")
 
 # Providers that use a secret API key (as opposed to ollama's plain host URL).
 # When settings.require_client_keys is on, turns for these providers must
@@ -23,15 +24,72 @@ RESPONSE_CONTRACT = """
 Respond with a single JSON object and nothing else (no prose outside it), matching:
 {
   "message": "<a short summary of what you did and why, for the ledger>",
-  "files": [{"path": "<relative path from the workspace root>", "content": "<full new file content>"}],
+  "files": [
+    {"path": "<existing file, relative to the workspace root>", "edits": [{"find": "<exact text from the file>", "replace": "<new text>"}]},
+    {"path": "<new file, relative to the workspace root>", "content": "<full file content>"}
+  ],
   "handoff": "<name of the next agent that should act, or null to end the run>"
 }
-Always include the FULL new content of any file you create or modify, not a diff or a snippet.
-Base edits on the file contents shown in the prompt. Don't rewrite a file whose contents
+Prefer "edits" for a file that already exists, so you only send what changes. Use "content" for a
+new file, or to replace most of an existing one: it must be the FULL content, not a diff or a snippet.
+Give each file one entry, with "edits" or "content" but not both (null or [] for the unused one).
+Copy each "find" exactly from the file contents shown in the prompt, indentation included, with enough
+surrounding text that it appears exactly once in that file. Every "find" is looked up in the file as
+shown, not in the result of your other edits, and edits must not overlap. An empty "replace" deletes
+the text. If any "find" is missing from the file or appears more than once, the whole turn is rejected.
+Base your changes on the file contents shown in the prompt. Don't touch a file whose contents
 weren't shown (marked "not shown") unless you mean to replace it entirely.
 Use forward slashes in paths and never write outside the workspace root.
 If you have nothing to change, return an empty "files" list.
 """
+
+# The same contract as a JSON schema, which each provider is asked to enforce
+# (see providers/). It sticks to what every provider's strict mode accepts:
+# every property required, no extra properties, and null (or an empty list)
+# where the contract lets an agent leave something out.
+RESPONSE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "message": {"type": "string"},
+        "files": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "content": {"type": ["string", "null"]},
+                    "edits": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "find": {"type": "string"},
+                                "replace": {"type": "string"},
+                                # Not read by apply_edits, which checks for
+                                # itself. Anthropic documents that a list whose
+                                # items end in long free text can stop after its
+                                # first item, which here would silently drop
+                                # edits; a short required property at the end is
+                                # the documented fix.
+                                "unique": {
+                                    "type": "boolean",
+                                    "description": "whether 'find' appears exactly once in the file, as it must",
+                                },
+                            },
+                            "required": ["find", "replace", "unique"],
+                            "additionalProperties": False,
+                        },
+                    },
+                },
+                "required": ["path", "content", "edits"],
+                "additionalProperties": False,
+            },
+        },
+        "handoff": {"type": ["string", "null"]},
+    },
+    "required": ["message", "files", "handoff"],
+    "additionalProperties": False,
+}
 
 
 # Directories that are tooling noise, not project files. Everything else is
@@ -158,9 +216,64 @@ def parse_response(text) -> dict:
     return {"message": data["message"], "files": files, "handoff": handoff or None}
 
 
+def _find_pattern(find: str) -> re.Pattern:
+    """Matches `find` whichever line endings the file uses. Agents are shown
+    every file with plain \\n, so that's what they send back even for a file
+    that is \\r\\n on disk."""
+    lines = (re.escape(line) for line in NEWLINE_RE.split(find))
+    # The lookbehind stops the \n of a \r\n from counting as a second match.
+    return re.compile(r"(?:\r\n|\r|(?<!\r)\n)".join(lines))
+
+
+def _preview(text: str, limit: int = 80) -> str:
+    return repr(text if len(text) <= limit else text[:limit] + "...")
+
+
+def apply_edits(text: str, edits, path: str) -> str:
+    """`text` with every {"find", "replace"} applied. Each find has to match
+    exactly once in `text` itself, not in the result of an earlier edit, so
+    an agent's edits are checked against the file it was shown. Anything
+    else raises ValueError. Text outside the edits is left exactly as it is."""
+    if not isinstance(edits, list):
+        raise ValueError(f"{path}: 'edits' must be a list of objects with 'find' and 'replace'")
+    # Inserted lines get the ending most of the file uses.
+    newline = "\r\n" if text.count("\r\n") * 2 > text.count("\n") else "\n"
+    changes = []
+    for i, edit in enumerate(edits):
+        where = f"{path}: edits[{i}]"
+        if not isinstance(edit, dict):
+            raise ValueError(f"{where} must be an object with 'find' and 'replace'")
+        find, replace = edit.get("find"), edit.get("replace")
+        if not isinstance(find, str) or not find:
+            raise ValueError(f"{where} needs a non-empty string 'find'")
+        if not isinstance(replace, str):
+            raise ValueError(f"{where} needs a string 'replace'")
+        pattern = _find_pattern(find)
+        match = pattern.search(text)
+        if match is None:
+            raise ValueError(f"{where}: 'find' text isn't in the file: {_preview(find)}")
+        # From one character on, not from the end of the match, so that
+        # overlapping matches ("aa" in "aaa") count as ambiguous too.
+        if pattern.search(text, match.start() + 1):
+            raise ValueError(f"{where}: 'find' text appears more than once in the file: {_preview(find)}")
+        changes.append((match.start(), match.end(), i, NEWLINE_RE.sub(newline, replace)))
+
+    changes.sort()
+    for (_, end, a, _), (start, _, b, _) in zip(changes, changes[1:]):
+        if start < end:
+            raise ValueError(f"{path}: edits[{min(a, b)}] and edits[{max(a, b)}] change overlapping text")
+    parts, position = [], 0
+    for start, end, _, replacement in changes:
+        parts += [text[position:start], replacement]
+        position = end
+    return "".join(parts) + text[position:]
+
+
 def diff_for(old: str | None, new: str, path: str) -> str:
+    # Reading a file as text turns every line ending into \n, so `new` has to
+    # match or each line of a \r\n file would show up as changed.
     old_lines = (old or "").splitlines(keepends=True)
-    new_lines = new.splitlines(keepends=True)
+    new_lines = NEWLINE_RE.sub("\n", new).splitlines(keepends=True)
     diff = difflib.unified_diff(old_lines, new_lines, fromfile=f"a/{path}", tofile=f"b/{path}")
     return "".join(diff)
 
@@ -247,10 +360,10 @@ class Orchestrator:
         root = self.workspace.resolve()
         applied = []
         try:
-            for target, rel, content in writes:
+            for target, rel, content, newline in writes:
                 old_content = target.read_text(encoding="utf-8", errors="replace") if target.exists() else None
                 target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(content, encoding="utf-8")
+                target.write_text(content, encoding="utf-8", newline=newline)
                 applied.append(
                     {
                         "path": target.relative_to(root).as_posix(),
@@ -273,9 +386,11 @@ class Orchestrator:
                 )
         return entry
 
-    def _validate_files(self, files) -> list[tuple[Path, str, str]]:
-        """Checks every file entry before anything is written, so a bad
-        entry halfway through can't leave a half-applied turn behind."""
+    def _validate_files(self, files) -> list[tuple[Path, str, str, str | None]]:
+        """Checks every file entry, and works out what each file will hold,
+        before anything is written, so a bad entry halfway through can't
+        leave a half-applied turn behind. Returns (target, path as given,
+        new text, `newline` argument for write_text)."""
         if files is None:
             return []
         if not isinstance(files, list):
@@ -284,12 +399,16 @@ class Orchestrator:
         writes, seen = [], set()
         for i, f in enumerate(files):
             if not isinstance(f, dict):
-                raise ValueError(f"files[{i}] must be an object with 'path' and 'content'")
-            rel, content = f.get("path"), f.get("content")
+                raise ValueError(f"files[{i}] must be an object with 'path' and either 'content' or 'edits'")
+            rel, content, edits = f.get("path"), f.get("content"), f.get("edits")
             if not isinstance(rel, str) or not rel.strip("/ ."):
                 raise ValueError(f"files[{i}] needs a non-empty 'path'")
-            if not isinstance(content, str):
-                raise ValueError(f"files[{i}] ({rel}) needs string 'content'")
+            # RESPONSE_SCHEMA makes agents send both keys, so an empty one
+            # (null, "" or []) next to a filled one means "not used".
+            if content and edits:
+                raise ValueError(f"files[{i}] ({rel}) has both 'content' and 'edits'; it needs one or the other")
+            if not edits and not isinstance(content, str):
+                raise ValueError(f"files[{i}] ({rel}) needs string 'content' or a non-empty list of 'edits'")
             target = self._resolve_in_workspace(rel)
             if target == root or target.is_dir():
                 raise ValueError(f"{rel} is a directory, not a file")
@@ -301,11 +420,32 @@ class Orchestrator:
                 if parent.is_file() or parent in seen:
                     raise ValueError(f"{rel} would need {parent.relative_to(root).as_posix()} to be a directory, but it's a file")
             seen.add(target)
-            writes.append((target, rel, content))
-        for target, rel, _ in writes:
-            if any(target in other.parents for other, _, _ in writes):
+            newline = None  # full content: the platform's line endings, as ever
+            if edits:
+                content = self._edited_text(target, rel, edits)
+                newline = ""  # an edited file keeps the line endings it has
+            try:
+                content.encode("utf-8")
+            except UnicodeEncodeError:
+                # Half of a surrogate pair, from a broken \uXXXX escape.
+                # write_text would empty the file before failing on it.
+                raise ValueError(f"{rel} would contain characters that can't be saved as UTF-8") from None
+            writes.append((target, rel, content, newline))
+        for target, rel, *_ in writes:
+            if any(target in other.parents for other, *_ in writes):
                 raise ValueError(f"{rel} is used as both a file and a directory in this turn")
         return writes
+
+    @staticmethod
+    def _edited_text(target: Path, rel: str, edits) -> str:
+        if not target.is_file():
+            raise ValueError(f"{rel} doesn't exist, so it can't be edited; a new file needs its full 'content'")
+        try:
+            # Not read_text, which would lose the file's own line endings.
+            text = target.read_bytes().decode("utf-8")
+        except UnicodeDecodeError:
+            raise ValueError(f"{rel} is a binary file, so it can't be edited as text") from None
+        return apply_edits(text, edits, rel)
 
     def take_turn(self, agent_name: str | None = None, credentials: dict[str, str] | None = None) -> dict:
         credentials = credentials or {}
@@ -329,6 +469,7 @@ class Orchestrator:
             prepared["system"],
             [{"role": "user", "content": prepared["user_prompt"]}],
             credential=credential,
+            schema=RESPONSE_SCHEMA,
         )
         parsed = parse_response(raw)
 

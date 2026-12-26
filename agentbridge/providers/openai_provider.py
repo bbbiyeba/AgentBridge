@@ -9,13 +9,24 @@ API_URL = "https://api.openai.com/v1/chat/completions"
 MAX_COMPLETION_TOKENS = 16000
 
 
-def chat(model: str, system: str, messages: list[dict], credential: str | None = None) -> str:
+def chat(
+    model: str,
+    system: str,
+    messages: list[dict],
+    credential: str | None = None,
+    schema: dict | None = None,
+) -> str:
     api_key = credential or os.environ.get("OPENAI_API_KEY")
     if not api_key:
         raise ProviderError("No OpenAI API key available (OPENAI_API_KEY not set, and none supplied)")
 
     full_messages = [{"role": "system", "content": system}] + messages
     body = {"model": model, "messages": full_messages, "max_completion_tokens": MAX_COMPLETION_TOKENS}
+    if schema:
+        body["response_format"] = {
+            "type": "json_schema",
+            "json_schema": {"name": "agent_turn", "schema": schema, "strict": True},
+        }
     headers = {"Authorization": f"Bearer {api_key}"}
     data = post_json(API_URL, body, headers, timeout=provider_timeout(120))
     try:

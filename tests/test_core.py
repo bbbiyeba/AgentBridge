@@ -22,8 +22,15 @@ from unittest import mock
 from agentbridge import auth, config, keystore, worker
 from agentbridge.config import AgentConfig, Config, Settings
 from agentbridge.mailboard import Mailboard
-from agentbridge.orchestrator import Orchestrator, build_file_contents, parse_response
-from agentbridge.providers import ProviderError, anthropic_provider, openai_provider
+from agentbridge.orchestrator import (
+    RESPONSE_CONTRACT,
+    RESPONSE_SCHEMA,
+    Orchestrator,
+    apply_edits,
+    build_file_contents,
+    parse_response,
+)
+from agentbridge.providers import ProviderError, anthropic_provider, ollama_provider, openai_provider
 from agentbridge.ratelimit import SlidingWindowLimiter
 from agentbridge.web import app as app_module
 from agentbridge.web.app import create_app
@@ -221,6 +228,186 @@ class OrchestratorTests(TmpDirCase):
         self.assertEqual(self.orch.run(max_turns=0), [])
 
 
+class EditTests(TmpDirCase):
+    """files entries of the form {"path", "edits": [{"find", "replace"}]}."""
+
+    APP = "import os\n\ndef one():\n    return 1\n\ndef two():\n    return 2\n"
+
+    def setUp(self):
+        super().setUp()
+        self.config = make_config(self.tmp)
+        self.mb = Mailboard(self.config.settings.mailboard_file)
+        self.orch = Orchestrator(self.config, self.mb)
+        self.ws = self.config.settings.workspace_dir
+        (self.ws / "app.py").write_text(self.APP)
+
+    def snapshot(self):
+        return {p.relative_to(self.ws).as_posix(): p.read_bytes() for p in self.ws.rglob("*") if p.is_file()}
+
+    def assert_rejected(self, files, error):
+        before = self.snapshot()
+        with self.assertRaisesRegex(ValueError, error):
+            self.orch.apply_turn("architect", "m", files, "reviewer")
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.mb.entries(), [])
+        self.assertIsNone(self.mb.next_agent)
+
+    def assert_edits_rejected(self, edits, error):
+        self.assert_rejected([{"path": "app.py", "edits": edits}], error)
+
+    def test_edit_changes_only_the_matched_text(self):
+        entry = self.orch.apply_turn("architect", "m", [{"path": "app.py", "edits": [{"find": "return 1", "replace": "return 10"}]}], None)
+        self.assertEqual((self.ws / "app.py").read_text(), self.APP.replace("return 1", "return 10"))
+        self.assertEqual([(f["path"], f["action"]) for f in entry["files"]], [("app.py", "modified")])
+        changed = [line for line in entry["files"][0]["diff"].splitlines() if line[0] in "+-" and line[:3] not in ("+++", "---")]
+        self.assertEqual(changed, ["-    return 1", "+    return 10"])
+
+    def test_several_edits_are_matched_against_the_original_in_any_order(self):
+        # The first edit's replacement contains the second one's find text,
+        # and the last edit deletes. None of that may affect the matching.
+        self.orch.apply_turn("architect", "m", [{"path": "app.py", "edits": [
+            {"find": "return 2", "replace": "return 1 + 1"},
+            {"find": "return 1", "replace": "return 1  # one"},
+            {"find": "import os\n\n", "replace": ""},
+        ]}], None)
+        self.assertEqual((self.ws / "app.py").read_text(),
+                         "def one():\n    return 1  # one\n\ndef two():\n    return 1 + 1\n")
+
+    def test_edits_and_full_content_in_one_turn(self):
+        entry = self.orch.apply_turn("architect", "m", [
+            {"path": "app.py", "edits": [{"find": "import os", "replace": "import sys"}]},
+            {"path": "docs/new.md", "content": "# New\n"},
+        ], None)
+        self.assertTrue((self.ws / "app.py").read_text().startswith("import sys\n"))
+        self.assertEqual((self.ws / "docs/new.md").read_text(), "# New\n")
+        self.assertEqual([f["action"] for f in entry["files"]], ["modified", "created"])
+
+    def test_find_must_match_exactly_once(self):
+        self.assert_edits_rejected([{"find": "return 3", "replace": "x"}], r"app\.py: edits\[0\]: 'find' text isn't in the file: 'return 3'")
+        self.assert_edits_rejected([{"find": "Return 1", "replace": "x"}], "isn't in the file")  # case matters
+        self.assert_edits_rejected([{"find": "   return 1\n    ", "replace": "x"}], "isn't in the file")  # so does whitespace
+        self.assert_edits_rejected([{"find": "return", "replace": "x"}], "appears more than once")
+        # Text that only exists once an earlier edit has been applied doesn't count.
+        self.assert_edits_rejected([{"find": "return 1", "replace": "return ONE"}, {"find": "ONE", "replace": "x"}], r"edits\[1\].*isn't in the file")
+
+    def test_matches_that_overlap_each_other_are_ambiguous(self):
+        (self.ws / "app.py").write_text("aaa")
+        self.assert_edits_rejected([{"find": "aa", "replace": "b"}], "appears more than once")
+
+    def test_overlapping_edits_are_rejected_and_adjacent_ones_are_not(self):
+        self.assert_edits_rejected([{"find": "def one", "replace": "x"}, {"find": "one():", "replace": "y"}], r"edits\[0\] and edits\[1\] change overlapping text")
+        self.assert_edits_rejected([{"find": "def one", "replace": "x"}] * 2, "overlapping")
+        self.assertEqual(apply_edits("abcd", [{"find": "cd", "replace": "2"}, {"find": "ab", "replace": "1"}], "f"), "12")
+
+    def test_one_bad_entry_means_nothing_is_written(self):
+        good = {"path": "app.py", "edits": [{"find": "return 1", "replace": "return 10"}]}
+        new = {"path": "new.py", "content": "x"}
+        (self.ws / "other.py").write_text("y")
+        self.assert_rejected([good, new, {"path": "other.py", "edits": [{"find": "nope", "replace": ""}]}], "other.py")
+        self.assert_rejected([good, new, {"path": "../evil", "edits": [{"find": "a", "replace": "b"}]}], "escapes the workspace")
+        self.assert_rejected([good, new, {"path": "app.py", "content": "z"}], "more than once in this turn")
+
+    def test_only_existing_text_files_can_be_edited(self):
+        edits = [{"find": "a", "replace": "b"}]
+        (self.ws / "img.bin").write_bytes(b"a\xff\xd8\x00")
+        (self.ws / "folder").mkdir()
+        self.assert_rejected([{"path": "missing.py", "edits": edits}], "doesn't exist, so it can't be edited")
+        self.assert_rejected([{"path": "img.bin", "edits": edits}], "binary")
+        self.assert_rejected([{"path": "folder", "edits": edits}], "is a directory")
+        # A file created earlier in the same turn isn't there to edit yet.
+        self.assert_rejected([{"path": "a.py", "content": "a"}, {"path": "a.py", "edits": edits}], "more than once in this turn")
+
+    def test_malformed_edits_are_rejected(self):
+        for edits, error in [
+            ([{"find": "", "replace": "x"}], "non-empty string 'find'"),
+            ([{"replace": "x"}], "non-empty string 'find'"),
+            ([{"find": 1, "replace": "x"}], "non-empty string 'find'"),
+            ([{"find": "return 1"}], "string 'replace'"),
+            ([{"find": "return 1", "replace": None}], "string 'replace'"),
+            (["return 1"], "must be an object with 'find' and 'replace'"),
+            ({"find": "return 1", "replace": "x"}, "must be a list"),
+            ("return 1", "must be a list"),
+            ([], "needs string 'content' or a non-empty list of 'edits'"),
+            (None, "needs string 'content' or a non-empty list of 'edits'"),
+        ]:
+            with self.subTest(edits=edits):
+                self.assert_edits_rejected(edits, error)
+
+    def test_an_entry_uses_content_or_edits_not_both(self):
+        edits = [{"find": "return 1", "replace": "return 10"}]
+        self.assert_rejected([{"path": "app.py", "content": "x", "edits": edits}], "both 'content' and 'edits'")
+        self.assert_rejected([{"path": "app.py"}], "needs string 'content' or")
+
+    def test_unused_key_and_extra_keys_from_the_strict_schema_are_fine(self):
+        self.orch.apply_turn("architect", "m", [
+            {"path": "app.py", "content": None, "edits": [{"find": "return 1", "replace": "return 10", "unique": True}]},
+            {"path": "empty.py", "content": "", "edits": []},
+        ], None)
+        self.assertIn("return 10", (self.ws / "app.py").read_text())
+        self.assertEqual((self.ws / "empty.py").read_text(), "")
+
+    def test_line_endings_outside_the_edit_are_untouched(self):
+        # Agents see every file with \n, so that's what "find" contains.
+        (self.ws / "win.txt").write_bytes(b"one\r\ntwo\r\nthree\r\nfour")
+        entry = self.orch.apply_turn("architect", "m", [{"path": "win.txt", "edits": [{"find": "two\nthree\n", "replace": "2\n3\n"}]}], None)
+        self.assertEqual((self.ws / "win.txt").read_bytes(), b"one\r\n2\r\n3\r\nfour")
+        self.assertNotIn("one\n+", entry["files"][0]["diff"])
+        self.assertIn("\n one\n-two\n-three\n+2\n+3\n four", entry["files"][0]["diff"])
+        (self.ws / "mixed.txt").write_bytes(b"a\r\nb\nc\nd\n")
+        self.orch.apply_turn("architect", "m", [{"path": "mixed.txt", "edits": [{"find": "c", "replace": "c1\r\nc2"}]}], None)
+        self.assertEqual((self.ws / "mixed.txt").read_bytes(), b"a\r\nb\nc1\nc2\nd\n")
+        # The \n inside a \r\n is not a second match for a leading newline.
+        self.assertEqual(apply_edits("a\r\nb\r\n", [{"find": "\nb", "replace": "\nB"}], "f"), "a\r\nB\r\n")
+
+    def test_find_is_plain_text_not_a_pattern(self):
+        self.assertEqual(apply_edits("a.b a*b $1 \\d", [
+            {"find": "a*b", "replace": "\\1"}, {"find": "$1", "replace": "\\g<0>"}, {"find": "\\d", "replace": "\\n"},
+        ], "f"), "a.b \\1 \\g<0> \\n")
+
+    def test_text_that_cannot_be_saved_is_rejected_before_writing(self):
+        # json.loads accepts half a surrogate pair; writing it to a file fails.
+        half = json.loads(r'"\ud83d"')
+        self.assert_rejected([{"path": "new.py", "content": "x"}, {"path": "app.py", "content": half}], "can't be saved as UTF-8")
+        self.assert_rejected([{"path": "app.py", "edits": [{"find": "return 1", "replace": half}]}], "can't be saved as UTF-8")
+
+    def test_agent_reply_with_edits_end_to_end(self):
+        reply = json.dumps({"message": "bump", "handoff": "reviewer", "files": [
+            {"path": "app.py", "content": None, "edits": [{"find": "return 1", "replace": "return 10", "unique": True}]},
+        ]})
+        # Structured or not, parse_response still copes with a fenced reply.
+        for text in (reply, f"Here you go:\n```json\n{reply}\n```"):
+            (self.ws / "app.py").write_text(self.APP)
+            with mock.patch("agentbridge.orchestrator.chat", return_value=text) as chat:
+                entry = self.orch.take_turn("architect", credentials={"anthropic": "k"})
+            self.assertEqual((self.ws / "app.py").read_text(), self.APP.replace("return 1", "return 10"))
+            self.assertEqual(entry["handoff"], "reviewer")
+            self.assertEqual(chat.call_args.kwargs["schema"], RESPONSE_SCHEMA)
+
+
+class ResponseSchemaTests(unittest.TestCase):
+    def objects(self, schema):
+        if "properties" in schema:
+            yield schema
+        for child in [*schema.get("properties", {}).values(), *([schema["items"]] if "items" in schema else [])]:
+            yield from self.objects(child)
+
+    def test_schema_follows_the_strict_mode_rules(self):
+        # Strict structured outputs reject a schema (HTTP 400, so every turn
+        # would fail) unless each object requires all of its properties and
+        # allows no others.
+        found = list(self.objects(RESPONSE_SCHEMA))
+        self.assertEqual(len(found), 3)
+        for obj in found:
+            self.assertEqual(obj["type"], "object")
+            self.assertEqual(obj["required"], list(obj["properties"]))
+            self.assertIs(obj["additionalProperties"], False)
+
+    def test_contract_and_schema_ask_for_the_same_keys(self):
+        for key in ("message", "files", "path", "content", "edits", "find", "replace", "handoff"):
+            self.assertIn(f'"{key}"', RESPONSE_CONTRACT)
+            self.assertIn(f'"{key}"', json.dumps(RESPONSE_SCHEMA))
+
+
 # --------------------------------------------------------------------------- #
 # Web routes
 # --------------------------------------------------------------------------- #
@@ -307,6 +494,24 @@ class SubmitTokenTests(WebAppTests):
         resp = self.client.post("/api/turn/submit", json=body, headers={"X-Worker-Token": "s3cret"})
         self.assertEqual(resp.status_code, 200, resp.get_json())
         self.assertEqual((self.ws / "w.txt").read_text(), "w")
+
+    def test_submit_accepts_edits_and_explains_a_bad_one(self):
+        (self.ws / "app.py").write_text("x = 1\ny = 1\n")
+
+        def submit(edits):
+            body = {"agent": "architect", "message": "m", "files": [{"path": "app.py", "edits": edits}]}
+            return self.client.post("/api/turn/submit", json=body, headers={"X-Worker-Token": "s3cret"})
+
+        resp = submit([{"find": "= 1", "replace": "= 2"}])
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("appears more than once", resp.get_json()["error"])
+        self.assertEqual(submit("x = 1").status_code, 400)
+        self.assertEqual((self.ws / "app.py").read_text(), "x = 1\ny = 1\n")
+        self.assertEqual(self.client.get("/api/state").get_json()["entries"], [])
+
+        resp = submit([{"find": "x = 1", "replace": "x = 2"}])
+        self.assertEqual(resp.status_code, 200, resp.get_json())
+        self.assertEqual((self.ws / "app.py").read_text(), "x = 2\ny = 1\n")
 
 
 class LoginGatingTests(TmpDirCase):
@@ -421,6 +626,8 @@ class ProviderTests(unittest.TestCase):
             self.call(lambda *a, **k: FakeResp({"stop_reason": "max_tokens", "content": [{"type": "text", "text": "{"}]}))
         with self.assertRaisesRegex(ProviderError, "declined"):
             self.call(lambda *a, **k: FakeResp({"stop_reason": "refusal", "content": []}))
+        with self.assertRaisesRegex(ProviderError, "didn't fit the required format"):
+            self.call(lambda *a, **k: FakeResp({"stop_reason": "schema_enforcement_failed", "content": [{"type": "text", "text": "{}"}]}))
         reply = {"stop_reason": "end_turn", "content": [{"type": "thinking", "thinking": ""}, {"type": "text", "text": "{}"}]}
         self.assertEqual(self.call(lambda *a, **k: FakeResp(reply)), "{}")
 
@@ -470,11 +677,14 @@ class WorkerTests(unittest.TestCase):
             posted.update(json.loads(req.data))
             return FakeResp({"ok": True, "entry": {"id": 1}})
 
+        files = [{"path": "a.py", "content": None, "edits": [{"find": "a", "replace": "b", "unique": True}]}]
         with mock.patch("urllib.request.urlopen", server), \
-             mock.patch("agentbridge.worker.chat", return_value='{"message": "done", "files": []}'), \
+             mock.patch("agentbridge.worker.chat", return_value=json.dumps({"message": "done", "files": files})) as chat, \
              mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "k"}):
             self.assertEqual(worker.run_one_turn("http://h", "architect"), {"id": 1})
         self.assertEqual(posted["message"], "done")
+        self.assertEqual(posted["files"], files)
+        self.assertEqual(chat.call_args.kwargs["schema"], RESPONSE_SCHEMA)
 
 
 class AuthTests(unittest.TestCase):
@@ -609,7 +819,7 @@ class UpstashConfigTests(unittest.TestCase):
 
 
 class ProviderConfigTests(unittest.TestCase):
-    def capture(self, provider, reply, credential="k"):
+    def capture(self, provider, reply, credential="k", **kwargs):
         seen = {}
 
         def fake(req, timeout=None):
@@ -618,14 +828,31 @@ class ProviderConfigTests(unittest.TestCase):
             return FakeResp(reply)
 
         with mock.patch("urllib.request.urlopen", fake):
-            provider.chat("m", "s", [{"role": "user", "content": "u"}], credential=credential)
+            provider.chat("m", "s", [{"role": "user", "content": "u"}], credential=credential, **kwargs)
         return seen
 
+    ANTHROPIC_OK = {"stop_reason": "end_turn", "content": [{"type": "text", "text": "{}"}]}
     OPENAI_OK = {"choices": [{"finish_reason": "stop", "message": {"content": "{}"}}]}
 
-    def test_timeout_override_applies_to_every_provider(self):
-        from agentbridge.providers import ollama_provider
+    def test_each_provider_is_asked_for_the_schema_its_own_way(self):
+        schema = {"type": "object", "properties": {"b": {"type": "string"}, "a": {"type": "string"}}}
+        body = self.capture(anthropic_provider, self.ANTHROPIC_OK, schema=schema)["body"]
+        self.assertEqual(body["output_config"], {"format": {"type": "json_schema", "schema": schema}})
+        body = self.capture(openai_provider, self.OPENAI_OK, schema=schema)["body"]
+        self.assertEqual(body["response_format"]["type"], "json_schema")
+        self.assertEqual(body["response_format"]["json_schema"], {"name": "agent_turn", "schema": schema, "strict": True})
+        body = self.capture(ollama_provider, self.OLLAMA_OK, self.OLLAMA_HOST, schema=schema)["body"]
+        self.assertEqual(body["format"], schema)
+        # Models write properties in schema order, so it has to survive the trip.
+        self.assertEqual(list(body["format"]["properties"]), ["b", "a"])
 
+    def test_no_schema_means_no_format_option(self):
+        for provider, reply, credential in ((anthropic_provider, self.ANTHROPIC_OK, "k"), (openai_provider, self.OPENAI_OK, "k"),
+                                            (ollama_provider, self.OLLAMA_OK, self.OLLAMA_HOST)):
+            body = self.capture(provider, reply, credential)["body"]
+            self.assertFalse({"output_config", "response_format", "format"} & set(body))
+
+    def test_timeout_override_applies_to_every_provider(self):
         with mock.patch.dict(os.environ, {"PROVIDER_TIMEOUT_SECONDS": "55"}):
             self.assertEqual(self.capture(openai_provider, self.OPENAI_OK)["timeout"], 55)
             self.assertEqual(self.capture(ollama_provider, self.OLLAMA_OK, self.OLLAMA_HOST)["timeout"], 55)
@@ -636,8 +863,6 @@ class ProviderConfigTests(unittest.TestCase):
     OLLAMA_HOST = "http://localhost:11434"
 
     def test_ollama_host_without_scheme_is_a_provider_error(self):
-        from agentbridge.providers import ollama_provider
-
         # No scheme at all fails while building the request...
         with self.assertRaisesRegex(ProviderError, "Invalid provider URL"):
             ollama_provider.chat("llama3", "s", [], credential="ollama-box")

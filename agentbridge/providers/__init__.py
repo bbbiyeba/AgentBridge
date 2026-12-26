@@ -21,16 +21,21 @@ def chat(
     system: str,
     messages: list[dict],
     credential: str | None = None,
+    schema: dict | None = None,
 ) -> str:
     """credential overrides the provider's env-var default: an API key for
-    anthropic/openai, or a host URL for ollama. Pass None to use the env var."""
+    anthropic/openai, or a host URL for ollama. Pass None to use the env var.
+
+    schema is a JSON schema the provider is asked to make the reply fit, each
+    through its own API option. The reply is still returned as text, for the
+    caller to parse and check."""
     try:
         module = _PROVIDERS[provider]
     except KeyError:
         raise ValueError(
             f"Unknown provider '{provider}'. Available: {', '.join(_PROVIDERS)}"
         ) from None
-    return module.chat(model, system, messages, credential=credential)
+    return module.chat(model, system, messages, credential=credential, schema=schema)
 
 
 __all__ = ["chat", "ProviderError"]

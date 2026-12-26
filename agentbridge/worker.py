@@ -16,7 +16,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from .orchestrator import parse_response
+from .orchestrator import RESPONSE_SCHEMA, parse_response
 from .providers import ProviderError, chat
 
 CREDENTIAL_ENV = {
@@ -98,6 +98,7 @@ def run_one_turn(server: str, agent_name: str) -> dict:
             prepared["system"],
             [{"role": "user", "content": prepared["user_prompt"]}],
             credential=credential,
+            schema=RESPONSE_SCHEMA,
         )
     except ProviderError as e:
         raise WorkerError(str(e)) from e
