@@ -36,6 +36,7 @@ from agentbridge.orchestrator import (
     RESPONSE_CONTRACT,
     RESPONSE_SCHEMA,
     Orchestrator,
+    StaleTurnError,
     apply_edits,
     build_file_tree,
     parse_response,
@@ -371,6 +372,109 @@ class WorkspaceScanTests(TmpDirCase):
             self.orch.prepare_turn()
             self.orch.prepare_turn("reviewer")
         self.assertEqual(read.call_count, 2)
+
+
+class StaleTurnTests(TmpDirCase):
+    """A turn is only applied if no other turn was, since its prompt was built."""
+
+    def setUp(self):
+        super().setUp()
+        self.config = make_config(self.tmp, require_client_keys=False)
+        self.mb = Mailboard(self.config.settings.mailboard_file)
+        self.orch = Orchestrator(self.config, self.mb)
+        self.ws = self.config.settings.workspace_dir
+        (self.ws / "a.txt").write_text("0")
+
+    def write(self, text, version=None, handoff=None):
+        return self.orch.apply_turn("architect", text, [{"path": "a.txt", "content": text}], handoff, version)
+
+    def messages(self):
+        return [e["message"] for e in self.mb.entries()]
+
+    def assert_stale(self, version):
+        before = (self.mb.state(), (self.ws / "a.txt").read_text())
+        with self.assertRaisesRegex(StaleTurnError, "workspace changed .* Run the turn again"):
+            self.write("stale", version, "reviewer")
+        self.assertEqual((self.mb.state(), (self.ws / "a.txt").read_text()), before)
+
+    def test_applied_if_nothing_happened_since(self):
+        for text in ("1", "2"):
+            self.write(text, self.orch.prepare_turn("architect")["version"])
+        self.assertEqual(self.messages(), ["1", "2"])
+
+    def test_rejected_after_another_turn(self):
+        version = self.orch.prepare_turn("architect")["version"]
+        self.write("1")
+        self.assert_stale(version)
+        self.orch.apply_turn("reviewer", "only a message", [], None)
+        self.assert_stale(self.orch.prepare_turn("architect")["version"][:-1])  # nor is a made-up version accepted
+        self.write("2", self.orch.prepare_turn("architect")["version"])
+        self.assertEqual(self.messages(), ["1", "only a message", "2"])
+
+    def test_without_a_version_it_is_applied_as_before(self):
+        self.write("1")
+        self.write("2")
+        self.assertEqual(self.messages(), ["1", "2"])
+
+    def test_rejected_after_the_ledger_was_reset(self):
+        self.write("1")
+        version = self.orch.prepare_turn("architect")["version"]
+        self.mb.path.unlink()
+        Mailboard(self.mb.path)
+        self.assert_stale(version)
+        self.write("another first turn")  # the same id again, probably in the same second
+        self.assert_stale(version)
+
+    def test_task_can_change_meanwhile(self):
+        version = self.orch.prepare_turn("architect")["version"]
+        self.mb.set_task("something else")
+        self.write("1", version)
+        self.assertEqual(self.messages(), ["1"])
+
+    def test_rejected_if_the_other_turn_came_while_the_prompt_was_built(self):
+        # The ledger is read before the files, so this prompt has the old
+        # ledger with a new file, and mustn't pass for up to date.
+        def scan_later(root):
+            self.write("1")
+            return scan(root)
+
+        with mock.patch.object(orchestrator, "scan", side_effect=scan_later):
+            prepared = self.orch.prepare_turn("architect")
+        self.assertIn('<file path="a.txt">\n1\n</file>', prepared["user_prompt"])
+        self.assert_stale(prepared["version"])
+
+    def test_take_turn_rejects_a_reply_that_comes_too_late(self):
+        def slow_chat(*args, **kwargs):
+            if not self.mb.entries():
+                self.write("1")
+            return json.dumps({"message": "from the agent", "files": [{"path": "a.txt", "content": "agent"}]})
+
+        with mock.patch("agentbridge.orchestrator.chat", side_effect=slow_chat):
+            with self.assertRaises(StaleTurnError):
+                self.orch.take_turn("architect")
+            self.assertEqual((self.messages(), (self.ws / "a.txt").read_text()), (["1"], "1"))
+            self.orch.take_turn("architect")
+        self.assertEqual((self.messages(), (self.ws / "a.txt").read_text()), (["1", "from the agent"], "agent"))
+
+    def test_only_one_of_many_simultaneous_turns_is_applied(self):
+        def run(n, version, start, outcomes):
+            start.wait()
+            try:
+                self.write(str(n), version)
+                outcomes[n] = "applied"
+            except StaleTurnError:
+                outcomes[n] = "stale"
+
+        for turn in range(1, 11):
+            version, start, outcomes = self.orch.prepare_turn("architect")["version"], threading.Barrier(8), [None] * 8
+            threads = [threading.Thread(target=run, args=(n, version, start, outcomes)) for n in range(8)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            self.assertEqual(sorted(outcomes), ["applied"] + ["stale"] * 7)
+            self.assertEqual((self.ws / "a.txt").read_text(), str(outcomes.index("applied")))
+            self.assertEqual(len(self.mb.entries()), turn)
 
 
 class EditTests(TmpDirCase):
@@ -834,6 +938,38 @@ class SubmitTokenTests(WebAppTests):
         self.assertEqual(resp.status_code, 200, resp.get_json())
         self.assertEqual((self.ws / "w.txt").read_text(), "w")
 
+    def test_submit_is_rejected_after_another_turn(self):
+        def submit(message, **extra):
+            body = {"agent": "architect", "message": message, "files": [{"path": "w.txt", "content": message}], **extra}
+            return self.client.post("/api/turn/submit", json=body, headers={"X-Worker-Token": "s3cret"})
+
+        version = self.client.get("/api/turn/prepare?agent=architect").get_json()["version"]
+        self.assertEqual(submit("1", version=version).status_code, 200)
+        resp = submit("2", version=version)
+        self.assertEqual(resp.status_code, 409)
+        self.assertRegex(resp.get_json()["error"], "workspace changed .* Run the turn again")
+        self.assertEqual((self.ws / "w.txt").read_text(), "1")
+        self.assertEqual(submit("3").status_code, 200)  # an older worker, which sends no version
+        self.assertEqual(submit("4", version=None).status_code, 200)
+        for bad in (1, ["x"], {}, False):
+            resp = submit("5", version=bad)
+            self.assertEqual(resp.status_code, 400)
+            self.assertIn("'version' must be", resp.get_json()["error"])
+        self.assertEqual([e["message"] for e in self.client.get("/api/state").get_json()["entries"]], ["1", "3", "4"])
+
+    def test_turn_on_the_server_is_rejected_after_another_turn(self):
+        orch = Orchestrator(self.config, Mailboard(self.config.settings.mailboard_file))
+
+        def slow_chat(*args, **kwargs):
+            orch.apply_turn("reviewer", "meanwhile", [], None)
+            return '{"message": "too late"}'
+
+        with mock.patch("agentbridge.orchestrator.chat", side_effect=slow_chat):
+            resp = self.client.post("/api/turn", json={"agent": "architect", "keys": {"anthropic": "k"}})
+        self.assertEqual(resp.status_code, 409)
+        self.assertRegex(resp.get_json()["error"], "workspace changed .* Run the turn again")
+        self.assertEqual([e["message"] for e in self.client.get("/api/state").get_json()["entries"]], ["meanwhile"])
+
     def test_submit_accepts_edits_and_explains_a_bad_one(self):
         (self.ws / "app.py").write_text("x = 1\ny = 1\n")
 
@@ -1151,13 +1287,14 @@ class WorkerTests(unittest.TestCase):
 
     def test_full_turn_against_fake_server(self):
         files = [{"path": "a.py", "content": None, "edits": [{"find": "a", "replace": "b", "unique": True}]}]
-        posted, call = self.run_turn(files, schema={"type": "object"}, cache_points=[1])
+        posted, call = self.run_turn(files, schema={"type": "object"}, cache_points=[1], version="v1")
         self.assertEqual(posted["message"], "done")
         self.assertEqual(posted["files"], files)
         self.assertEqual(call.kwargs["schema"], {"type": "object"})
         self.assertEqual(call.kwargs["cache_points"], [1])
+        self.assertEqual(posted["version"], "v1")
 
-    def test_older_server_that_knows_nothing_of_edits_or_caching(self):
+    def test_older_server_that_only_sends_the_prompt(self):
         # It would write an empty file for {"content": "", "edits": [...]}, so
         # the provider must not be made to reply in that form.
         files = [{"path": "a.py", "content": "x"}]
@@ -1165,6 +1302,7 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(posted["files"], files)
         self.assertIsNone(call.kwargs["schema"])
         self.assertIsNone(call.kwargs["cache_points"])
+        self.assertIsNone(posted["version"])
 
 
 class AuthTests(unittest.TestCase):

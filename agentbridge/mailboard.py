@@ -1,5 +1,6 @@
 """mailboard.json read/write — the shared ledger agents coordinate through."""
 
+import hashlib
 import json
 import os
 import tempfile
@@ -16,6 +17,13 @@ except ImportError:  # Windows: only the in-process lock below applies
 
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def ledger_version(ledger: dict) -> str:
+    """Different after every turn. It covers all of the last entry, because
+    ids alone start again at 1 when a ledger is reset."""
+    last = ledger.get("entries", [])[-1:]
+    return hashlib.sha256(json.dumps(last).encode()).hexdigest()[:16]
 
 
 class Mailboard:

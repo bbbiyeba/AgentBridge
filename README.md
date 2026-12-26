@@ -136,8 +136,9 @@ Instead of sending your key to the hosted server at all, you can run a
 turn's provider call on your own machine and only send the (non-secret)
 result up to the shared server. The server exposes two endpoints for this:
 `GET /api/turn/prepare` returns the prompt for a turn (task, ledger, file
-tree — nothing secret) and the reply format to ask for, and `POST /api/turn/submit` accepts the finished
-result (message, files, handoff — also nothing secret) and applies it to
+tree — nothing secret), the reply format to ask for and the ledger's current
+`version`, and `POST /api/turn/submit` accepts the finished result (message,
+files, handoff — also nothing secret) with that `version`, and applies it to
 the shared workspace and ledger. Neither endpoint ever sees an API key.
 
 ```bash
@@ -551,9 +552,11 @@ of the Python app at all, just living in the same repo for convenience.
 ## Notes and limitations
 
 - Turns are applied one at a time, also when several workers, or the web UI
-  and the CLI, share a workspace. But turns that run at the same time all start
-  from the files as they were then, so one that sends a file's full `content`
-  replaces what another just wrote to it.
+  and the CLI, share a workspace. If another turn was applied while an agent
+  was working, the agent's result is rejected with a message to run the turn
+  again, so it can't overwrite newer work. A result submitted without the
+  `version` from `/api/turn/prepare`, like an older worker's, skips that check,
+  and files you change by hand in the meantime aren't noticed.
 - A reply that isn't valid JSON, or has a file entry that can't be applied as
   written (an edit whose `find` text doesn't match exactly once, for example),
   makes the turn fail with an error instead of silently guessing.

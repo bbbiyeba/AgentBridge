@@ -121,6 +121,7 @@ def run_one_turn(server: str, agent_name: str) -> dict:
             "message": parsed["message"],
             "files": parsed["files"],
             "handoff": parsed.get("handoff"),
+            "version": prepared.get("version"),
         },
     )
     if not result.get("ok"):

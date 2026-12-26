@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 
 from .config import Config
-from .mailboard import Mailboard
+from .mailboard import Mailboard, ledger_version
 from .providers import chat
 
 # Non-greedy and tried block by block: a reply can contain several fenced
@@ -272,6 +272,10 @@ def diff_for(old: str | None, new: str, path: str) -> str:
     return "".join(diff)
 
 
+class StaleTurnError(ValueError):
+    """Another turn was applied after this one's prompt was built."""
+
+
 class Orchestrator:
     def __init__(self, config: Config, mailboard: Mailboard):
         self.config = config
@@ -363,6 +367,9 @@ class Orchestrator:
             # Sent along so that a worker never has its provider enforce a
             # format that this server, perhaps another version, can't apply.
             "schema": RESPONSE_SCHEMA,
+            # For apply_turn. From before the files were read, so a turn that
+            # was being written at the time counts as a later one.
+            "version": ledger_version(ledger),
         }
 
     def apply_turn(
@@ -371,10 +378,13 @@ class Orchestrator:
         message: str,
         files: list[dict],
         handoff: str | None,
+        version: str | None = None,
     ) -> dict:
         """Apply an already-obtained agent response: write files, diff them,
         and append the ledger entry. Used both by take_turn() and by remote
-        workers submitting a turn they ran locally."""
+        workers submitting a turn they ran locally. `version` is the one that
+        prepare_turn returned with the prompt; if another turn was applied
+        since, this one is rejected. None skips that check."""
         agent = self.config.get_agent(agent_name)
         if not isinstance(message, str):
             raise ValueError("'message' must be a string")
@@ -391,6 +401,11 @@ class Orchestrator:
         # as it is, so another turn mustn't be halfway through writing it, or
         # change it before this one does.
         with self.mailboard.locked() as ledger:
+            if version is not None and version != ledger_version(ledger):
+                raise StaleTurnError(
+                    f"The workspace changed while {agent.name} was working, so this turn wasn't applied. "
+                    "Run the turn again."
+                )
             root = self.workspace.resolve()
             writes, applied = self._validate_files(files), []
             try:
@@ -519,7 +534,9 @@ class Orchestrator:
         )
         parsed = parse_response(raw)
 
-        return self.apply_turn(agent["name"], parsed["message"], parsed["files"], parsed.get("handoff"))
+        return self.apply_turn(
+            agent["name"], parsed["message"], parsed["files"], parsed.get("handoff"), prepared["version"]
+        )
 
     def run(self, max_turns: int | None = None, start_agent: str | None = None, on_turn=None) -> list[dict]:
         """`on_turn` is called with each turn's ledger entry as it finishes."""
