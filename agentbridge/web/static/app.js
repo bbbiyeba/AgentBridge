@@ -354,7 +354,7 @@ function renderEntries(entries) {
     .join("");
 
   wireDiffHeads(timeline);
-  threadScroll.scrollTo({ top: threadScroll.scrollHeight, behavior: "auto" });
+  if (!sampleOpen) threadScroll.scrollTo({ top: threadScroll.scrollHeight, behavior: "auto" });
 }
 
 // ---- replay ----
@@ -383,11 +383,28 @@ function setComposerEnabled() {
   updateDemo();
 }
 
-// The sample session fills an empty dashboard, but makes way for the first
-// real turn as soon as it starts.
+// The sample session fills an empty dashboard, and covers the real turns
+// while someone asked to watch it. It makes way as soon as a turn starts.
+const sampleBtn = document.getElementById("sample-btn");
+let sampleOpen = false;
+
 function updateDemo() {
-  demo.show(allEntries.length === 0 && !replaying && !turnInFlight);
+  const empty = allEntries.length === 0 && !replaying;
+  if (empty || turnInFlight) sampleOpen = false;
+  demo.show(sampleOpen || (empty && !turnInFlight));
+  sampleBtn.textContent = sampleOpen ? "Back to the session" : "Watch the sample";
+  sampleBtn.disabled = turnInFlight;
+  // Not hidden in replay mode, or there'd be no way out if the ledger is reset.
+  replayBar.hidden = empty || sampleOpen;
 }
+
+sampleBtn.addEventListener("click", () => {
+  sampleOpen = !sampleOpen;
+  if (sampleOpen) stopPlayback();
+  updateDemo();
+  if (demo.isShown()) demo.restart();
+  threadScroll.scrollTo({ top: demo.isShown() ? 0 : threadScroll.scrollHeight, behavior: "auto" });
+});
 
 function stopPlayback() {
   if (!playTimer) return;
@@ -410,8 +427,6 @@ function renderDisplayed() {
     lastDisplayKey = key;
   }
 
-  // Not hidden in replay mode, or there'd be no way out if the ledger is reset.
-  replayBar.hidden = allEntries.length === 0 && !replaying;
   replaySlider.max = String(allEntries.length);
   replaySlider.value = String(shown.length);
   replayLabel.textContent = replaying ? `Turn ${shown.length} of ${allEntries.length}` : "";
