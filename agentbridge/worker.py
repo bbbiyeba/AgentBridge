@@ -10,6 +10,7 @@ key itself never does.
 import http.client
 import json
 import os
+import random
 import sys
 import time
 import urllib.error
@@ -24,6 +25,10 @@ CREDENTIAL_ENV = {
     "openai": "OPENAI_API_KEY",
     "ollama": "OLLAMA_HOST",
 }
+
+
+# The longest wait after a rejected turn, unless --poll-interval is longer.
+MAX_REJECTED_WAIT = 120.0
 
 
 class WorkerError(RuntimeError):
@@ -160,6 +165,7 @@ def watch(server: str, agent_name: str, poll_interval: float) -> None:
     print(f"Watching {server} — will act as '{agent_name}' whenever it's that agent's turn.")
     print("(Your provider API key is read from this machine's environment and never leaves it.) Ctrl+C to stop.\n")
 
+    rejected_wait = poll_interval
     while True:
         try:
             is_my_turn = whose_turn(server) == agent_name
@@ -172,9 +178,19 @@ def watch(server: str, agent_name: str, poll_interval: float) -> None:
 
         try:
             entry = run_one_turn(server, agent_name)
+            rejected_wait = poll_interval
             print(f"[{entry['id']}] ran turn: {entry['message']}")
             for f in entry["files"]:
                 print(f"    {f['action']}: {f['path']}")
         except WorkerError as e:
             print(f"  ! turn failed: {e}", file=sys.stderr)
-            time.sleep(poll_interval)
+            if e.status != 409:
+                time.sleep(poll_interval)
+                continue
+            # Someone else's turn came first, and the model call was paid for
+            # anyway. Wait twice as long after each one of these, and a little
+            # less at random, so that two workers don't stay in step.
+            rejected_wait = min(rejected_wait * 2, max(MAX_REJECTED_WAIT, poll_interval))
+            wait = rejected_wait * random.uniform(0.8, 1)
+            print(f"  waiting {wait:.0f}s before trying again", file=sys.stderr)
+            time.sleep(wait)

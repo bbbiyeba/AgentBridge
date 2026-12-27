@@ -1487,6 +1487,34 @@ class RetryTests(unittest.TestCase):
 
 
 class WorkerTests(unittest.TestCase):
+    def watch_waits(self, outcomes, poll_interval=5):
+        """How long watch() waits after each turn that isn't applied."""
+        waits = []
+
+        def sleep(seconds):
+            waits.append(seconds)
+            if len(waits) == sum(isinstance(o, Exception) for o in outcomes):
+                raise KeyboardInterrupt
+
+        with mock.patch.object(worker, "whose_turn", return_value="architect"), \
+             mock.patch.object(worker, "run_one_turn", side_effect=outcomes), \
+             mock.patch.object(worker.random, "uniform", side_effect=lambda low, high: high) as uniform, \
+             mock.patch.object(worker.time, "sleep", sleep), self.assertRaises(KeyboardInterrupt), \
+             contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            worker.watch("http://h", "architect", poll_interval)
+        for call in uniform.call_args_list:
+            self.assertEqual(call.args, (0.8, 1))
+        return waits
+
+    def test_watch_waits_longer_after_each_rejected_turn(self):
+        rejected, failed = worker.WorkerError("changed", status=409), worker.WorkerError("down", status=503)
+        applied = {"id": 1, "message": "m", "files": []}
+        self.assertEqual(self.watch_waits([rejected] * 7), [10, 20, 40, 80, 120, 120, 120])
+        # Only a turn that's applied ends the streak; other failures wait as before.
+        self.assertEqual(self.watch_waits([rejected, rejected, failed, rejected, applied, rejected, failed]), [10, 20, 5, 40, 10, 5])
+        # Never less than the interval that was asked for.
+        self.assertEqual(self.watch_waits([rejected, rejected, failed], 300), [300, 300, 300])
+
     def test_rejection_is_shown_as_the_server_words_it(self):
         error = http_error(409, b'{"ok": false, "error": "The workspace changed. Run the turn again."}')
         with mock.patch("urllib.request.urlopen", side_effect=error), \

@@ -558,6 +558,9 @@ of the Python app at all, just living in the same repo for convenience.
   another turn was applied while an agent was working, the agent's result is
   rejected with a message to run the turn again, so it can't overwrite newer
   work. `agentbridge run` runs it again by itself, as one of its `--turns`. A
+  watching worker does too, but waits longer after each rejection in a row
+  (about 10 seconds, then 20, up to 2 minutes, with the default
+  `--poll-interval`), since every try is a paid model call. A
   result submitted without the `version` from `/api/turn/prepare`, like an older
   worker's, skips that check, and a new task or files you change by hand in the
   meantime aren't noticed. On a host where every server instance has its own
