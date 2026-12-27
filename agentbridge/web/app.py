@@ -10,7 +10,7 @@ from .. import integrations
 from .. import keystore
 from ..config import Config
 from ..mailboard import Mailboard
-from ..orchestrator import KEYED_PROVIDERS, Orchestrator, build_file_tree
+from ..orchestrator import KEYED_PROVIDERS, Orchestrator, StaleTurnError, build_file_tree
 from ..providers import ProviderError
 from ..ratelimit import make_limiter
 
@@ -329,7 +329,7 @@ def create_app(config: Config) -> Flask:
             message = str(e)
             if g.get("keystore_error"):
                 message += f" (Your saved keys couldn't be loaded: {g.keystore_error})"
-            return jsonify({"ok": False, "error": message}), 400
+            return jsonify({"ok": False, "error": message}), 409 if isinstance(e, StaleTurnError) else 400
         except OSError as e:
             app.logger.exception("turn failed while writing the workspace")
             return jsonify({"ok": False, "error": f"couldn't write the agent's files: {e.strerror or e}"}), 500
@@ -377,13 +377,19 @@ def create_app(config: Config) -> Flask:
         agent = body.get("agent")
         if not agent or not isinstance(agent, str):
             return jsonify({"ok": False, "error": "'agent' is required"}), 400
+        version = body.get("version")
+        if version is not None and not isinstance(version, str):
+            raise BadRequest("'version' must be the string that /api/turn/prepare returned")
         try:
             entry = orchestrator.apply_turn(
                 agent,
                 body.get("message", ""),
                 body.get("files") or [],
                 body.get("handoff"),
+                version,
             )
+        except StaleTurnError as e:
+            return jsonify({"ok": False, "error": str(e)}), 409
         except (KeyError, ValueError) as e:
             return jsonify({"ok": False, "error": str(e)}), 400
         except OSError as e:

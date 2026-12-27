@@ -8,6 +8,7 @@ external service, and provider calls are mocked at agentbridge.orchestrator.chat
 """
 
 import base64
+import contextlib
 import difflib
 import functools
 import http.client
@@ -33,12 +34,14 @@ from pathlib import Path
 from unittest import mock
 
 from agentbridge import auth, config, keystore, mailboard, orchestrator, providers, worker
+from agentbridge.__main__ import cmd_run
 from agentbridge.config import AgentConfig, Config, Settings
-from agentbridge.mailboard import Mailboard
+from agentbridge.mailboard import Mailboard, ledger_version
 from agentbridge.orchestrator import (
     RESPONSE_CONTRACT,
     RESPONSE_SCHEMA,
     Orchestrator,
+    StaleTurnError,
     apply_edits,
     build_file_tree,
     diff_for,
@@ -385,6 +388,159 @@ class WorkspaceScanTests(TmpDirCase):
             self.orch.prepare_turn()
             self.orch.prepare_turn("reviewer")
         self.assertEqual(read.call_count, 2)
+
+
+class StaleTurnTests(TmpDirCase):
+    """A turn is only applied if no other turn was, since its prompt was built."""
+
+    def setUp(self):
+        super().setUp()
+        self.config = make_config(self.tmp, require_client_keys=False)
+        self.mb = Mailboard(self.config.settings.mailboard_file)
+        self.orch = Orchestrator(self.config, self.mb)
+        self.ws = self.config.settings.workspace_dir
+        (self.ws / "a.txt").write_text("0")
+
+    def write(self, text, version=None, handoff=None):
+        return self.orch.apply_turn("architect", text, [{"path": "a.txt", "content": text}], handoff, version)
+
+    def messages(self):
+        return [e["message"] for e in self.mb.entries()]
+
+    def assert_stale(self, version):
+        before = (self.mb.state(), (self.ws / "a.txt").read_text())
+        with self.assertRaisesRegex(StaleTurnError, "workspace changed .* Run the turn again"):
+            self.write("stale", version, "reviewer")
+        self.assertEqual((self.mb.state(), (self.ws / "a.txt").read_text()), before)
+
+    def interrupted_chat(self, *others):
+        """A provider during whose calls other turns are applied, for as long
+        as there are any in `others`."""
+        others = list(others)
+
+        def chat(*args, **kwargs):
+            if others:
+                self.write(others.pop(0))
+            return json.dumps({"message": "mine", "files": [], "handoff": "reviewer"})
+
+        return mock.patch("agentbridge.orchestrator.chat", chat)
+
+    def test_run_takes_a_rejected_turn_again(self):
+        stale = []
+        with self.interrupted_chat("other 1", "other 2"):
+            results = self.orch.run(max_turns=4, start_agent="architect", on_stale=stale.append)
+        self.assertEqual([e["agent"] for e in results], ["architect", "reviewer"])
+        self.assertEqual(self.messages(), ["other 1", "other 2", "mine", "mine"])
+        self.assertEqual([type(e) for e in stale], [StaleTurnError] * 2)
+
+    def test_run_without_a_named_agent_stays_with_the_queued_one(self):
+        self.write("0", handoff="reviewer")
+        with self.interrupted_chat("other"):  # which leaves nobody queued
+            results = self.orch.run(max_turns=2)
+        self.assertEqual([e["agent"] for e in results], ["reviewer"])
+
+    def test_command_line_says_that_a_turn_is_run_again(self):
+        self.mb.set_task("t")
+        args = types.SimpleNamespace(config=None, task=None, turns=2, agent="architect")
+        with self.interrupted_chat("other"), mock.patch("agentbridge.__main__.load_config", return_value=self.config), \
+             contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            cmd_run(args)
+        self.assertEqual(err.getvalue(), "The workspace changed while architect was working, so this turn wasn't applied. Running it again.\n")
+        self.assertEqual(out.getvalue(), "[2] architect: mine\n")
+
+    def test_run_that_ends_on_a_rejected_turn_says_so(self):
+        with self.interrupted_chat("other 1", "other 2"), self.assertRaises(StaleTurnError):
+            self.orch.run(max_turns=2, start_agent="architect")
+        self.assertEqual(self.messages(), ["other 1", "other 2"])
+
+    def test_same_version_if_the_ledger_was_only_saved_again(self):
+        self.write("1")
+        version = ledger_version(self.mb.state())
+        self.mb.path.write_text(json.dumps(self.mb.state(), sort_keys=True))
+        self.assertEqual(ledger_version(self.mb.state()), version)
+        self.assertEqual(ledger_version({"entries": None}), ledger_version({}))
+        self.mb.path.write_text('{"entries": null}')
+        self.write("2", self.orch.prepare_turn()["version"])
+        self.assertEqual(self.messages(), ["2"])
+
+    def test_applied_if_nothing_happened_since(self):
+        for text in ("1", "2"):
+            self.write(text, self.orch.prepare_turn("architect")["version"])
+        self.assertEqual(self.messages(), ["1", "2"])
+
+    def test_rejected_after_another_turn(self):
+        version = self.orch.prepare_turn("architect")["version"]
+        self.write("1")
+        self.assert_stale(version)
+        self.orch.apply_turn("reviewer", "only a message", [], None)
+        self.assert_stale(self.orch.prepare_turn("architect")["version"][:-1])  # nor is a made-up version accepted
+        self.write("2", self.orch.prepare_turn("architect")["version"])
+        self.assertEqual(self.messages(), ["1", "only a message", "2"])
+
+    def test_without_a_version_it_is_applied_as_before(self):
+        self.write("1")
+        self.write("2")
+        self.assertEqual(self.messages(), ["1", "2"])
+
+    def test_rejected_after_the_ledger_was_reset(self):
+        self.write("1")
+        version = self.orch.prepare_turn("architect")["version"]
+        self.mb.path.unlink()
+        Mailboard(self.mb.path)
+        self.assert_stale(version)
+        self.write("another first turn")  # the same id again, probably in the same second
+        self.assert_stale(version)
+
+    def test_task_can_change_meanwhile(self):
+        version = self.orch.prepare_turn("architect")["version"]
+        self.mb.set_task("something else")
+        self.write("1", version)
+        self.assertEqual(self.messages(), ["1"])
+
+    def test_rejected_if_the_other_turn_came_while_the_prompt_was_built(self):
+        # The ledger is read before the files, so this prompt has the old
+        # ledger with a new file, and mustn't pass for up to date.
+        def scan_later(root):
+            self.write("1")
+            return scan(root)
+
+        with mock.patch.object(orchestrator, "scan", side_effect=scan_later):
+            prepared = self.orch.prepare_turn("architect")
+        self.assertIn('<file path="a.txt">\n1\n</file>', prepared["user_prompt"])
+        self.assert_stale(prepared["version"])
+
+    def test_take_turn_rejects_a_reply_that_comes_too_late(self):
+        def slow_chat(*args, **kwargs):
+            if not self.mb.entries():
+                self.write("1")
+            return json.dumps({"message": "from the agent", "files": [{"path": "a.txt", "content": "agent"}]})
+
+        with mock.patch("agentbridge.orchestrator.chat", side_effect=slow_chat):
+            with self.assertRaises(StaleTurnError):
+                self.orch.take_turn("architect")
+            self.assertEqual((self.messages(), (self.ws / "a.txt").read_text()), (["1"], "1"))
+            self.orch.take_turn("architect")
+        self.assertEqual((self.messages(), (self.ws / "a.txt").read_text()), (["1", "from the agent"], "agent"))
+
+    def test_only_one_of_many_simultaneous_turns_is_applied(self):
+        def run(n, version, start, outcomes):
+            start.wait()
+            try:
+                self.write(str(n), version)
+                outcomes[n] = "applied"
+            except StaleTurnError:
+                outcomes[n] = "stale"
+
+        for turn in range(1, 11):
+            version, start, outcomes = self.orch.prepare_turn("architect")["version"], threading.Barrier(8), [None] * 8
+            threads = [threading.Thread(target=run, args=(n, version, start, outcomes)) for n in range(8)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            self.assertEqual(sorted(outcomes), ["applied"] + ["stale"] * 7)
+            self.assertEqual((self.ws / "a.txt").read_text(), str(outcomes.index("applied")))
+            self.assertEqual(len(self.mb.entries()), turn)
 
 
 class EditTests(TmpDirCase):
@@ -978,6 +1134,39 @@ class SubmitTokenTests(WebAppTests):
         self.assertEqual(resp.status_code, 200, resp.get_json())
         self.assertEqual((self.ws / "w.txt").read_text(), "w")
 
+    def test_submit_is_rejected_after_another_turn(self):
+        def submit(message, **extra):
+            body = {"agent": "architect", "message": message, "files": [{"path": "w.txt", "content": message}], **extra}
+            return self.client.post("/api/turn/submit", json=body, headers={"X-Worker-Token": "s3cret"})
+
+        version = self.client.get("/api/turn/prepare?agent=architect").get_json()["version"]
+        self.assertEqual(submit("1", version=version).status_code, 200)
+        resp = submit("2", version=version)
+        self.assertEqual(resp.status_code, 409)
+        self.assertRegex(resp.get_json()["error"], "workspace changed .* Run the turn again")
+        self.assertEqual((self.ws / "w.txt").read_text(), "1")
+        self.assertEqual(submit("2", version="").status_code, 409)
+        self.assertEqual(submit("3").status_code, 200)  # an older worker, which sends no version
+        self.assertEqual(submit("4", version=None).status_code, 200)
+        for bad in (1, ["x"], {}, False):
+            resp = submit("5", version=bad)
+            self.assertEqual(resp.status_code, 400)
+            self.assertIn("'version' must be", resp.get_json()["error"])
+        self.assertEqual([e["message"] for e in self.client.get("/api/state").get_json()["entries"]], ["1", "3", "4"])
+
+    def test_turn_on_the_server_is_rejected_after_another_turn(self):
+        orch = Orchestrator(self.config, Mailboard(self.config.settings.mailboard_file))
+
+        def slow_chat(*args, **kwargs):
+            orch.apply_turn("reviewer", "meanwhile", [], None)
+            return '{"message": "too late"}'
+
+        with mock.patch("agentbridge.orchestrator.chat", side_effect=slow_chat):
+            resp = self.client.post("/api/turn", json={"agent": "architect", "keys": {"anthropic": "k"}})
+        self.assertEqual(resp.status_code, 409)
+        self.assertRegex(resp.get_json()["error"], "workspace changed .* Run the turn again")
+        self.assertEqual([e["message"] for e in self.client.get("/api/state").get_json()["entries"]], ["meanwhile"])
+
     def test_submit_accepts_edits_and_explains_a_bad_one(self):
         (self.ws / "app.py").write_text("x = 1\ny = 1\n")
 
@@ -1298,6 +1487,50 @@ class RetryTests(unittest.TestCase):
 
 
 class WorkerTests(unittest.TestCase):
+    def watch_waits(self, outcomes, poll_interval=5, lowest=False):
+        """How long watch() waits after each turn that isn't applied."""
+        waits = []
+
+        def sleep(seconds):
+            waits.append(seconds)
+            if len(waits) == sum(isinstance(o, Exception) for o in outcomes):
+                raise KeyboardInterrupt
+
+        with mock.patch.object(worker, "whose_turn", return_value="architect"), \
+             mock.patch.object(worker, "run_one_turn", side_effect=outcomes), \
+             mock.patch.object(worker.random, "uniform", side_effect=lambda low, high: low if lowest else high) as uniform, \
+             mock.patch.object(worker.time, "sleep", sleep), self.assertRaises(KeyboardInterrupt), \
+             contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            worker.watch("http://h", "architect", poll_interval)
+        for call in uniform.call_args_list:
+            self.assertEqual(call.args, (0.8, 1))
+        return waits
+
+    def test_watch_waits_longer_after_each_rejected_turn(self):
+        rejected, failed = worker.WorkerError("changed", status=409), worker.WorkerError("down", status=503)
+        applied = {"id": 1, "message": "m", "files": []}
+        self.assertEqual(self.watch_waits([rejected] * 7), [10, 20, 40, 80, 120, 120, 120])
+        # Only a turn that's applied ends the streak; other failures wait as before.
+        self.assertEqual(self.watch_waits([rejected, rejected, failed, rejected, applied, rejected, failed]), [10, 20, 5, 40, 10, 5])
+        # Never less than the interval that was asked for.
+        for lowest in (False, True):
+            self.assertEqual(self.watch_waits([rejected, rejected, failed], 300, lowest), [300, 300, 300])
+        self.assertEqual(self.watch_waits([rejected, rejected], lowest=True), [8, 16])
+        # Without an interval, there's still a wait after a rejection.
+        self.assertEqual(self.watch_waits([rejected, rejected, failed], 0), [2, 4, 0])
+
+    def test_rejection_is_shown_as_the_server_words_it(self):
+        error = http_error(409, b'{"ok": false, "error": "The workspace changed. Run the turn again."}')
+        with mock.patch("urllib.request.urlopen", side_effect=error), \
+             self.assertRaisesRegex(worker.WorkerError, r"HTTP 409: The workspace changed\. Run the turn again\.$"):
+            worker.whose_turn("http://h")
+
+    def test_errors_that_are_not_the_servers_own_are_shown_as_they_are(self):
+        for body in (b'{"error": {"code": 500}}', b'{"error": null}', b'{"error": ""}', b'["x"]', b"<html>", b"[" * 200_000):
+            with mock.patch("urllib.request.urlopen", side_effect=http_error(503, body)), self.assertRaises(worker.WorkerError) as caught:
+                worker.whose_turn("http://h")
+            self.assertTrue(str(caught.exception).endswith("HTTP 503: " + body.decode()))
+
     def test_odd_answers_are_worker_errors(self):
         # Anything else would end a watching worker.
         for answer in (b"null", b"[]", b"5", b"<html>"):
@@ -1345,13 +1578,14 @@ class WorkerTests(unittest.TestCase):
 
     def test_full_turn_against_fake_server(self):
         files = [{"path": "a.py", "content": None, "edits": [{"find": "a", "replace": "b", "unique": True}]}]
-        posted, call = self.run_turn(files, schema={"type": "object"}, cache_points=[1])
+        posted, call = self.run_turn(files, schema={"type": "object"}, cache_points=[1], version="v1")
         self.assertEqual(posted["message"], "done")
         self.assertEqual(posted["files"], files)
         self.assertEqual(call.kwargs["schema"], {"type": "object"})
         self.assertEqual(call.kwargs["cache_points"], [1])
+        self.assertEqual(posted["version"], "v1")
 
-    def test_older_server_that_knows_nothing_of_edits_or_caching(self):
+    def test_older_server_that_only_sends_the_prompt(self):
         # It would write an empty file for {"content": "", "edits": [...]}, so
         # the provider must not be made to reply in that form.
         files = [{"path": "a.py", "content": "x"}]
@@ -1359,6 +1593,7 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(posted["files"], files)
         self.assertIsNone(call.kwargs["schema"])
         self.assertIsNone(call.kwargs["cache_points"])
+        self.assertIsNone(posted["version"])
 
 
 class AuthTests(unittest.TestCase):
