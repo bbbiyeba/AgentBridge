@@ -19,6 +19,10 @@ def cmd_run(args: argparse.Namespace) -> None:
         )
         sys.exit(1)
 
+    if hasattr(sys.stdout, "reconfigure"):
+        # A message the terminal can't show mustn't end the run.
+        sys.stdout.reconfigure(errors="replace")
+
     def show(entry: dict) -> None:
         print(f"[{entry['id']}] {entry['agent']}: {entry['message']}")
         for f in entry["files"]:

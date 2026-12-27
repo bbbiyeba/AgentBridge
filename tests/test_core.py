@@ -8,6 +8,7 @@ external service, and provider calls are mocked at agentbridge.orchestrator.chat
 """
 
 import base64
+import difflib
 import functools
 import http.client
 import io
@@ -35,6 +36,7 @@ from agentbridge.orchestrator import (
     Orchestrator,
     apply_edits,
     build_file_contents,
+    diff_for,
     parse_response,
 )
 from agentbridge.providers import ProviderError, anthropic_provider, ollama_provider, openai_provider
@@ -360,10 +362,35 @@ class EditTests(TmpDirCase):
         self.assertFalse(again.is_alive())
         self.assertEqual([len(e["files"]) for e in self.mb.entries()], [1, 2])
 
+    def test_ledger_that_is_not_one_stops_the_turn(self):
+        self.mb.path.write_text("null")
+        with self.assertRaisesRegex(ValueError, "doesn't hold a ledger"):
+            self.orch.apply_turn("architect", "m", [{"path": "new.txt", "content": "x"}], None)
+        self.assertFalse((self.ws / "new.txt").exists())
+
+    def test_diff_shows_the_change_with_the_right_line_numbers(self):
+        old = [f"{n}\n" for n in range(1, 41)]
+        for new in (old[:19] + ["x\n"] + old[20:], old[:19] + old[20:], old + ["end"], ["start\n"] + old, old[:5] + ["x\n"] + old[5:30], []):
+            expected = "".join(difflib.unified_diff(old, new, fromfile="a/f", tofile="b/f"))
+            self.assertEqual(diff_for("".join(old), "".join(new), "f"), expected)
+
+    def test_diff_of_a_huge_repetitive_file_is_quick(self):
+        old = [f"{n % 150}\n" for n in range(100_000)]
+        started = time.monotonic()
+        self.assertIn("\n@@ -49998,6 +49998,7 @@\n", diff_for("".join(old), "".join(old[:50_000] + ["x\n"] + old[50_000:]), "f"))
+        diff = diff_for("".join(old), "".join(["x\n"] + old + ["y\n"]), "f")
+        self.assertLess(time.monotonic() - started, 3)
+        self.assertIn("\n@@ -1,100000 +1,100002 @@\n-0\n", diff)
+        self.assertTrue(diff.endswith("\n+y\n"))
+
     def test_unusable_path_is_named_and_stops_the_turn(self):
         (self.ws / "loop").symlink_to("loop")
         good = {"path": "good.txt", "content": "x"}
-        for path in ("nul\0", "half a pair \ud800", "x" * 300, "loop"):
+        unusable = ["nul\0", "half a pair \ud800", "x" * 300, "loop"]
+        if hasattr(os, "mkfifo"):
+            os.mkfifo(self.ws / "pipe")
+            unusable.append("pipe")
+        for path in unusable:
             with self.subTest(path=path[:20]):
                 self.assert_rejected([good, {"path": path, "content": "x"}], re.escape(f"{path!r} can't be used as a path: "))
         with self.assertRaises(ValueError) as caught:

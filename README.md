@@ -544,7 +544,7 @@ of the Python app at all, just living in the same repo for convenience.
 ## Notes and limitations
 
 - Turns are applied one at a time, also when several workers, or the web UI
-  and the CLI, share a workspace. (On Windows that only holds within one
+  and the CLI, share a `mailboard.json`. (On Windows that only holds within one
   process, so don't run the web UI and the CLI there at the same time.) Turns
   that run at the same time all start from the files as they were then, so one
   that sends a file's full `content` replaces what another just wrote to it.
