@@ -448,6 +448,9 @@ class StaleTurnTests(TmpDirCase):
         self.mb.path.write_text(json.dumps(self.mb.state(), sort_keys=True))
         self.assertEqual(ledger_version(self.mb.state()), version)
         self.assertEqual(ledger_version({"entries": None}), ledger_version({}))
+        self.mb.path.write_text('{"entries": null}')
+        self.write("2", self.orch.prepare_turn()["version"])
+        self.assertEqual(self.messages(), ["2"])
 
     def test_applied_if_nothing_happened_since(self):
         for text in ("1", "2"):
@@ -1459,6 +1462,12 @@ class WorkerTests(unittest.TestCase):
         with mock.patch("urllib.request.urlopen", side_effect=error), \
              self.assertRaisesRegex(worker.WorkerError, r"HTTP 409: The workspace changed\. Run the turn again\.$"):
             worker.whose_turn("http://h")
+
+    def test_errors_that_are_not_the_servers_own_are_shown_as_they_are(self):
+        for body in (b'{"error": {"code": 500}}', b'{"error": null}', b'{"error": ""}', b'["x"]', b"<html>", b"[" * 200_000):
+            with mock.patch("urllib.request.urlopen", side_effect=http_error(503, body)), self.assertRaises(worker.WorkerError) as caught:
+                worker.whose_turn("http://h")
+            self.assertTrue(str(caught.exception).endswith("HTTP 503: " + body.decode()))
 
     def test_odd_answers_are_worker_errors(self):
         # Anything else would end a watching worker.

@@ -390,7 +390,7 @@ class Orchestrator:
             agent = self._find_agent(ledger.get("next_agent")) or self.config.agents[0]
 
         task = ledger.get("task", "")
-        entries = ledger.get("entries", [])
+        entries = (ledger.get("entries") or [])
         recent = entries[-self.config.settings.max_ledger_context :]
         recently_changed = [f["path"] for e in reversed(recent) for f in e.get("files", []) if "path" in f]
         paths = scan(self.workspace)
