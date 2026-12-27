@@ -63,6 +63,8 @@ class Mailboard:
             ledger = self._read()
             if not isinstance(ledger, dict):
                 raise ValueError(f"{self.path.name} doesn't hold a ledger")
+            if not ledger.get("entries"):
+                ledger["entries"] = []  # missing or null, in a file edited by hand
             yield ledger
 
     def _read(self) -> dict:
