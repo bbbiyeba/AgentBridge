@@ -1279,6 +1279,16 @@ class RetryTests(unittest.TestCase):
 
 
 class WorkerTests(unittest.TestCase):
+    def test_odd_answers_are_worker_errors(self):
+        # Anything else would end a watching worker.
+        for answer in (b"null", b"[]", b"5", b"<html>"):
+            with mock.patch("urllib.request.urlopen", return_value=FakeResp(answer)), self.assertRaises(worker.WorkerError):
+                worker.whose_turn("http://h")
+        cut_off = http_error(500)
+        cut_off.read = mock.Mock(side_effect=http.client.IncompleteRead(b"x"))
+        with mock.patch("urllib.request.urlopen", side_effect=cut_off), self.assertRaisesRegex(worker.WorkerError, "HTTP 500"):
+            worker.whose_turn("http://h")
+
     def test_agent_name_is_url_encoded(self):
         seen = []
 

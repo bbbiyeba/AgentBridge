@@ -458,9 +458,10 @@ function refresh() {
 }
 
 // Gives up eventually, so that one lost request can't stop all later ones.
+// The full state gets longer, since it holds the whole ledger.
 async function fetchState(query = "") {
   const thisRequest = request = new AbortController();
-  const timer = setTimeout(() => thisRequest.abort(), 15000);
+  const timer = setTimeout(() => thisRequest.abort(), query ? 15000 : 60000);
   try {
     return await api(`/api/state${query}`, { signal: thisRequest.signal });
   } finally {
