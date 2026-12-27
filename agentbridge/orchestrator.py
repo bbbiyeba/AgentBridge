@@ -5,6 +5,8 @@ import difflib
 import itertools
 import json
 import re
+import stat
+from collections import Counter
 from pathlib import Path
 
 from .config import Config
@@ -15,6 +17,8 @@ from .providers import chat
 # blocks, or file contents that themselves contain ``` fences.
 FENCE_RE = re.compile(r"```(?:json)?[ \t]*\n?(.*?)```", re.DOTALL)
 NEWLINE_RE = re.compile(r"\r\n|\r|\n")
+# How many pairs of equal lines a diff may have to look at.
+MAX_DIFF_WORK = 2_000_000
 
 # Providers that use a secret API key (as opposed to ollama's plain host URL).
 # When settings.require_client_keys is on, turns for these providers must
@@ -274,10 +278,32 @@ def apply_edits(text: str, edits, path: str) -> str:
 
 
 def diff_for(old: str | None, new: str, path: str) -> str:
-    old_lines = (old or "").splitlines(keepends=True)
-    new_lines = new.splitlines(keepends=True)
-    diff = difflib.unified_diff(old_lines, new_lines, fromfile=f"a/{path}", tofile=f"b/{path}")
-    return "".join(diff)
+    """A unified diff. Other turns wait while it's made, and difflib can take
+    many seconds for a huge file with repetitive lines. So difflib only sees
+    the part that changed, and if even that is too much, the diff shows that
+    whole part as replaced."""
+    a, b = (old or "").splitlines(keepends=True), new.splitlines(keepends=True)
+    shorter = min(len(a), len(b))
+    before = next((i for i in range(shorter) if a[i] != b[i]), shorter)
+    after = next((i for i in range(shorter - before) if a[-1 - i] != b[-1 - i]), shorter - before)
+    # Keep the three unchanged lines that a diff shows on either side.
+    skipped, before = max(before - 3, 0), min(before, 3)
+    a, b = (lines[skipped : len(lines) - max(after - 3, 0)] for lines in (a, b))
+    after = min(after, 3)
+
+    in_b = Counter(b)
+    if sum(in_b[line] for line in a) <= MAX_DIFF_WORK:
+        diff = difflib.unified_diff(a, b, fromfile=f"a/{path}", tofile=f"b/{path}")
+    else:
+        diff = [f"--- a/{path}\n", f"+++ b/{path}\n", f"@@ -1,{len(a)} +1,{len(b)} @@\n"]
+        for sign, lines in ((" ", a[:before]), ("-", a[before : len(a) - after]),
+                            ("+", b[before : len(b) - after]), (" ", a[len(a) - after :])):
+            diff += [sign + line for line in lines]
+    # The line numbers in "@@ -1,7 +1,8 @@" count from the first line kept.
+    return "".join(
+        re.sub(r"(?<=[-+])\d+", lambda n: str(int(n[0]) + skipped), line) if line.startswith("@@") else line
+        for line in diff
+    )
 
 
 class Orchestrator:
@@ -301,7 +327,10 @@ class Orchestrator:
             target = (self.workspace / rel_path.lstrip("/")).resolve()
             inside = target == root or root in target.parents
             if inside:
-                target.stat()
+                mode = target.stat().st_mode
+                if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+                    # Reading a named pipe, say, would wait forever.
+                    raise OSError(None, "not a regular file")
         except (FileNotFoundError, NotADirectoryError):
             pass  # doesn't exist yet
         except (OSError, ValueError, RuntimeError) as e:

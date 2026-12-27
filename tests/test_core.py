@@ -8,6 +8,7 @@ external service, and provider calls are mocked at agentbridge.orchestrator.chat
 """
 
 import base64
+import difflib
 import functools
 import http.client
 import io
@@ -17,6 +18,8 @@ import os
 import re
 import socket
 import ssl
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -28,7 +31,7 @@ from email.utils import format_datetime
 from pathlib import Path
 from unittest import mock
 
-from agentbridge import auth, config, keystore, providers, worker
+from agentbridge import auth, config, keystore, mailboard, providers, worker
 from agentbridge.config import AgentConfig, Config, Settings
 from agentbridge.mailboard import Mailboard
 from agentbridge.orchestrator import (
@@ -36,6 +39,7 @@ from agentbridge.orchestrator import (
     RESPONSE_SCHEMA,
     Orchestrator,
     apply_edits,
+    diff_for,
     parse_response,
     read_files,
 )
@@ -396,6 +400,38 @@ class EditTests(TmpDirCase):
         self.assertEqual((self.ws / "b.txt").read_text(), "".join(lines).upper())
         self.assertEqual(len(self.mb.entries()), 12)
 
+    @unittest.skipIf(mailboard.fcntl is None, "needs a lock between processes")
+    def test_edits_from_separate_processes_all_land(self):
+        (self.ws / "b.txt").write_text("".join(f"line {n}-{i}.\n" for n in range(3) for i in range(15)))
+        script = """if True:
+            import sys
+            from pathlib import Path
+            from agentbridge.config import AgentConfig, Config, Settings
+            from agentbridge.mailboard import Mailboard
+            from agentbridge.orchestrator import Orchestrator
+            ws, ledger, n = sys.argv[1:]
+            config = Config([AgentConfig("a", "ollama", "m", "r")], Settings(Path(ws), Path(ledger), 6, 20, False))
+            orch = Orchestrator(config, Mailboard(ledger))
+            print("ready", flush=True)
+            sys.stdin.readline()
+            for i in range(15):
+                find = f"line {n}-{i}."
+                orch.apply_turn("a", "m", [{"path": "b.txt", "edits": [{"find": find, "replace": find.upper()}]}], None)
+        """
+        workers = [subprocess.Popen([sys.executable, "-c", script, self.ws, self.mb.path, str(n)], text=True,
+                                    cwd=Path(__file__).resolve().parent.parent, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                   for n in range(3)]
+        for w in workers:
+            self.assertEqual(w.stdout.readline(), "ready\n")
+        for w in workers:
+            w.stdin.write("go\n")
+            w.stdin.flush()
+        for w in workers:
+            w.communicate(timeout=30)
+            self.assertEqual(w.returncode, 0)
+        self.assertEqual((self.ws / "b.txt").read_text().count("LINE"), 45)
+        self.assertEqual(len(self.mb.entries()), 45)
+
     def test_write_that_fails_halfway_is_recorded_and_frees_the_ledger(self):
         real = Path.write_text
 
@@ -408,13 +444,42 @@ class EditTests(TmpDirCase):
         with mock.patch.object(Path, "write_text", disk_full), self.assertRaises(OSError):
             self.orch.apply_turn("architect", "half", files, None)
         self.assertEqual([f["path"] for f in self.mb.entries()[0]["files"]], ["a.txt"])
-        self.orch.apply_turn("architect", "again", files, None)
+        # In a thread, so that a lock that's still held fails the test instead of hanging it.
+        again = threading.Thread(target=self.orch.apply_turn, args=("architect", "again", files, None), daemon=True)
+        again.start()
+        again.join(5)
+        self.assertFalse(again.is_alive())
         self.assertEqual([len(e["files"]) for e in self.mb.entries()], [1, 2])
+
+    def test_ledger_that_is_not_one_stops_the_turn(self):
+        self.mb.path.write_text("null")
+        with self.assertRaisesRegex(ValueError, "doesn't hold a ledger"):
+            self.orch.apply_turn("architect", "m", [{"path": "new.txt", "content": "x"}], None)
+        self.assertFalse((self.ws / "new.txt").exists())
+
+    def test_diff_shows_the_change_with_the_right_line_numbers(self):
+        old = [f"{n}\n" for n in range(1, 41)]
+        for new in (old[:19] + ["x\n"] + old[20:], old[:19] + old[20:], old + ["end"], ["start\n"] + old, old[:5] + ["x\n"] + old[5:30], []):
+            expected = "".join(difflib.unified_diff(old, new, fromfile="a/f", tofile="b/f"))
+            self.assertEqual(diff_for("".join(old), "".join(new), "f"), expected)
+
+    def test_diff_of_a_huge_repetitive_file_is_quick(self):
+        old = [f"{n % 150}\n" for n in range(100_000)]
+        started = time.monotonic()
+        self.assertIn("\n@@ -49998,6 +49998,7 @@\n", diff_for("".join(old), "".join(old[:50_000] + ["x\n"] + old[50_000:]), "f"))
+        diff = diff_for("".join(old), "".join(["x\n"] + old + ["y\n"]), "f")
+        self.assertLess(time.monotonic() - started, 3)
+        self.assertIn("\n@@ -1,100000 +1,100002 @@\n-0\n", diff)
+        self.assertTrue(diff.endswith("\n+y\n"))
 
     def test_unusable_path_is_named_and_stops_the_turn(self):
         (self.ws / "loop").symlink_to("loop")
         good = {"path": "good.txt", "content": "x"}
-        for path in ("nul\0", "half a pair \ud800", "x" * 300, "loop"):
+        unusable = ["nul\0", "half a pair \ud800", "x" * 300, "loop"]
+        if hasattr(os, "mkfifo"):
+            os.mkfifo(self.ws / "pipe")
+            unusable.append("pipe")
+        for path in unusable:
             with self.subTest(path=path[:20]):
                 self.assert_rejected([good, {"path": path, "content": "x"}], re.escape(f"{path!r} can't be used as a path: "))
         with self.assertRaises(ValueError) as caught:
@@ -595,6 +660,11 @@ class ResponseSchemaTests(unittest.TestCase):
             self.assertEqual(obj["type"], "object")
             self.assertEqual(obj["required"], list(obj["properties"]))
             self.assertIs(obj["additionalProperties"], False)
+
+    def test_contract_tells_agents_when_to_use_edits(self):
+        for rule in ('Prefer "edits" for a file that already exists', 'Use "content" for a\nnew file', "appears exactly once",
+                     "The line breaks next to the <file> and </file> tags aren't part of the file"):
+            self.assertIn(rule, RESPONSE_CONTRACT)
 
     def test_contract_and_schema_ask_for_the_same_keys(self):
         # Anthropic's docs name a difference between the two as a reason for
@@ -994,6 +1064,24 @@ class RetryTests(unittest.TestCase):
             self.post(http_error(429), http_error(400), FakeResp({}), timeout=60, call_takes=10, optional="q")
         self.assertEqual(self.timeouts, [60, 49.5, 39.5])
         self.assertEqual([json.loads(r.data) for r in self.requests], [{"q": 1}, {"q": 1}, {}])
+
+    def test_the_option_is_dropped_once_and_leaves_all_retries(self):
+        with mock.patch.object(provider_http, "_error_body", return_value="q: not supported"):
+            with self.assertRaisesRegex(ProviderError, "HTTP 400"):
+                self.post(http_error(400), http_error(400), optional="q")
+            self.assertEqual(self.post(http_error(400), http_error(503), http_error(503), FakeResp({"ok": 1}), optional="q"), {"ok": 1})
+            with self.assertRaisesRegex(ProviderError, "didn't respond.*q: not supported"):
+                self.post(http_error(400), TimeoutError(), optional="q")
+
+    def test_only_an_error_worth_retrying_mentions_the_wait(self):
+        with self.assertRaises(ProviderError) as caught:
+            self.post(http_error(400, b"bad", {"Retry-After": "5"}))
+        self.assertNotIn("wait", str(caught.exception))
+
+    def test_unusable_address_is_not_blamed_on_the_key(self):
+        for url in ("http://a..b:1/api/chat", "http://127.0.0.1:1/\u00fc"):
+            with self.assertRaisesRegex(ProviderError, "Could not reach http"):
+                provider_http.post_json(url, {}, {})
 
     def test_unusable_key_is_not_shown(self):
         # The real http.client, which rejects the header before sending it.
