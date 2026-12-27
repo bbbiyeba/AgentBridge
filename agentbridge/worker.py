@@ -99,6 +99,7 @@ def run_one_turn(server: str, agent_name: str) -> dict:
             [{"role": "user", "content": prepared["user_prompt"]}],
             credential=credential,
             schema=prepared.get("schema"),  # none from an older server
+            cache_points=prepared.get("cache_points"),  # an older server doesn't send any
         )
     except ProviderError as e:
         raise WorkerError(str(e)) from e

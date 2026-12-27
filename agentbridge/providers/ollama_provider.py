@@ -12,6 +12,7 @@ def chat(
     messages: list[dict],
     credential: str | None = None,
     schema: dict | None = None,
+    cache_points: list[int] | None = None,
 ) -> str:
     host = (credential or os.environ.get("OLLAMA_HOST", DEFAULT_HOST)).rstrip("/")
     full_messages = [{"role": "system", "content": system}] + messages
@@ -21,7 +22,7 @@ def chat(
         # not JSON with the right keys.
         body[SCHEMA_OPTION] = schema
     # Local models are slow, hence the longer default.
-    data = post_json(f"{host}/api/chat", body, headers={}, timeout=provider_timeout(300))
+    data = post_json(f"{host}/api/chat", body, headers={}, timeout=provider_timeout(300), optional=SCHEMA_OPTION)
     try:
         return data["message"]["content"]
     except KeyError as e:

@@ -16,6 +16,7 @@ def chat(
     messages: list[dict],
     credential: str | None = None,
     schema: dict | None = None,
+    cache_points: list[int] | None = None,
 ) -> str:
     api_key = credential or os.environ.get("OPENAI_API_KEY")
     if not api_key:
@@ -29,7 +30,7 @@ def chat(
             "json_schema": {"name": "agent_turn", "schema": schema, "strict": True},
         }
     headers = {"Authorization": f"Bearer {api_key}"}
-    data = post_json(API_URL, body, headers, timeout=provider_timeout(120))
+    data = post_json(API_URL, body, headers, timeout=provider_timeout(120), optional=SCHEMA_OPTION)
     try:
         choice = data["choices"][0]
         content = choice["message"].get("content")
