@@ -380,6 +380,13 @@ let lastDisplayKey = null;
 function setComposerEnabled() {
   const disabled = turnInFlight || replaying;
   document.querySelectorAll(".pick").forEach((b) => { b.disabled = disabled; });
+  updateDemo();
+}
+
+// The sample session fills an empty dashboard, but makes way for the first
+// real turn as soon as it starts.
+function updateDemo() {
+  demo.show(allEntries.length === 0 && !replaying && !turnInFlight);
 }
 
 function stopPlayback() {
@@ -408,6 +415,7 @@ function renderDisplayed() {
   replaySlider.max = String(allEntries.length);
   replaySlider.value = String(shown.length);
   replayLabel.textContent = replaying ? `Turn ${shown.length} of ${allEntries.length}` : "";
+  updateDemo();
 }
 
 function setReplayIndex(n) {

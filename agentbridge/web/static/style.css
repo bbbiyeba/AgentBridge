@@ -112,6 +112,74 @@ button { font-family: inherit; }
   white-space: nowrap; min-width: 92px; text-align: right;
 }
 
+/* ---- sample session, on an empty dashboard ---- */
+.demo[hidden] { display: none; }
+.demo {
+  --gap: 24px;
+  position: relative; left: 50%; transform: translateX(-50%);
+  width: min(1200px, 100vw - 56px);
+}
+.demo:not([hidden]) ~ .timeline { display: none; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.demo-top { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
+.demo-title { margin: 0; font-size: 13.5px; }
+.demo-controls { display: flex; gap: 14px; }
+.demo-stage { display: grid; grid-template-columns: 1fr var(--gap) 1fr var(--gap) 1fr; }
+.demo-agent { min-width: 0; border: 1px solid var(--border); background: var(--surface); transition: border-color 0.3s ease; }
+.demo-agent header { display: flex; align-items: center; gap: 8px; padding: 10px 12px; font-size: 13px; white-space: nowrap; }
+.demo-agent .node { position: static; flex: 0 0 auto; width: 9px; height: 9px; transition: border-color 0.3s ease, background 0.3s ease; }
+.demo-agent .model, .demo-status { font-family: var(--font-mono); font-size: 11px; color: var(--muted); }
+.demo-status { margin-left: auto; overflow: hidden; text-overflow: ellipsis; }
+.demo-head { padding: 6px 12px; min-height: 29px; border-top: 1px solid var(--border); background: var(--surface-2); font-family: var(--font-mono); font-size: 11.5px; }
+.demo-code { height: 236px; padding: 7px 0; overflow: hidden; border-top: 1px solid var(--border); font-family: var(--font-mono); font-size: 11px; line-height: 17px; }
+.demo-line { display: flex; height: 17px; white-space: pre; visibility: hidden; }
+.demo-line.shown { visibility: visible; }
+.demo-line.add { background: var(--success-bg); }
+.demo-line .ln { flex: 0 0 30px; padding-right: 8px; text-align: right; color: var(--border-bright); }
+.demo-line .mk { flex: 0 0 14px; color: var(--success); }
+.demo-line.typing .code::after { content: ""; display: inline-block; width: 6px; height: 13px; margin-left: 1px; vertical-align: -2px; background: var(--accent); }
+.demo-agent footer { padding: 9px 12px; min-height: 64px; border-top: 1px solid var(--border); font-size: 12.5px; line-height: 1.5; }
+.demo-agent footer p { margin: 0; }
+.demo-next { margin-top: 4px !important; color: var(--muted); }
+.demo-file, .demo-message, .demo-next { opacity: 0; transition: opacity 0.3s ease; }
+.demo-agent[data-state="writing"] .demo-file, .demo-agent[data-state="done"] :is(.demo-file, .demo-message, .demo-next) { opacity: 1; }
+.demo-agent[data-state="waiting"] header b { color: var(--muted); }
+.demo-agent:is([data-state="reading"], [data-state="writing"]) { border-color: var(--accent); }
+.demo-agent:is([data-state="reading"], [data-state="writing"]) .node { border-color: var(--accent); background: var(--accent); }
+.demo-agent:is([data-state="reading"], [data-state="writing"]) .demo-status { color: var(--accent); }
+.demo-agent[data-state="done"] .node { border-color: var(--success); background: var(--success); }
+.demo-agent[data-state="done"] .demo-status { color: var(--success); }
+
+/* The line fills up as one agent hands off to the next. */
+.demo-link { --share: 0; position: relative; height: 1px; margin-top: 20px; background: var(--border); }
+.demo-link::before { content: ""; position: absolute; inset: 0; background: var(--accent); transform-origin: left; transform: scaleX(var(--share)); }
+.demo-link.moving::after { content: ""; position: absolute; top: -3px; left: calc(var(--share) * 100% - 3px); width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+
+.demo-shared {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap; min-height: 44px;
+  margin-top: 12px; padding: 7px 12px; border: 1px solid var(--border); background: var(--surface);
+  font-family: var(--font-mono); font-size: 11.5px; color: var(--muted);
+}
+#demo-files { display: flex; gap: 8px; flex-wrap: wrap; }
+#demo-progress { margin-left: auto; }
+.demo-chip { padding: 3px 8px; border: 1px solid var(--border-bright); background: var(--bg); color: var(--text); animation: turn-in 0.3s ease; }
+.demo-chip b { margin-left: 7px; font-weight: 500; color: var(--success); }
+.demo-hint { margin: 14px 0 0; font-size: 12.5px; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) {
+  .demo-chip { animation: none; }
+  .demo-agent, .demo-agent .node, .demo-file, .demo-message, .demo-next { transition: none; }
+}
+
+/* No room side by side: stacked, with only the agent whose turn it is unfolded. */
+@media (max-width: 1060px) {
+  .demo { width: min(720px, 100vw - 40px); }
+  .demo-stage { grid-template-columns: 1fr; }
+  .demo-link { width: 1px; height: 14px; margin: 0 0 0 16px; }
+  .demo-link::before { transform-origin: top; transform: scaleY(var(--share)); }
+  .demo-link.moving::after { top: calc(var(--share) * 100% - 3px); left: -3px; }
+  .demo-agent:not(.current) .demo-body { display: none; }
+}
+
 /* ---- timeline ---- */
 .empty-state { color: var(--muted); font-style: italic; font-size: 13.5px; padding: 4px 0; }
 

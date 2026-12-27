@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>AgentBridge</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -68,6 +69,60 @@
           </div>
         </div>
 
+        <section class="demo" id="demo" aria-label="Sample session" hidden>
+          <div class="demo-top">
+            <div>
+              <div class="eyebrow">Sample session</div>
+              <p class="demo-title">Build a to-do app in Python, with a test</p>
+            </div>
+            <div class="demo-controls">
+              <button class="ghost-btn" id="demo-play">Pause</button>
+              <button class="ghost-btn" id="demo-restart">Restart</button>
+            </div>
+          </div>
+          <p class="sr-only">
+            Three agents take turns on the same files. The architect writes todo.py and hands off to
+            the reviewer, who fixes a crash on the first run and hands off to the tester, who adds
+            test_todo.py and ends the run.
+          </p>
+          <div class="demo-stage" aria-hidden="true">
+            <article class="demo-agent" data-state="waiting">
+              <header><span class="node"></span><b>architect</b><span class="model">claude</span><span class="demo-status">waiting</span></header>
+              <div class="demo-body">
+                <div class="demo-head"><span class="demo-file"></span></div>
+                <div class="demo-code"></div>
+                <footer><p class="demo-message"></p><p class="demo-next"></p></footer>
+              </div>
+            </article>
+            <span class="demo-link"></span>
+            <article class="demo-agent" data-state="waiting">
+              <header><span class="node"></span><b>reviewer</b><span class="model">gpt</span><span class="demo-status">waiting</span></header>
+              <div class="demo-body">
+                <div class="demo-head"><span class="demo-file"></span></div>
+                <div class="demo-code"></div>
+                <footer><p class="demo-message"></p><p class="demo-next"></p></footer>
+              </div>
+            </article>
+            <span class="demo-link"></span>
+            <article class="demo-agent" data-state="waiting">
+              <header><span class="node"></span><b>tester</b><span class="model">llama, local</span><span class="demo-status">waiting</span></header>
+              <div class="demo-body">
+                <div class="demo-head"><span class="demo-file"></span></div>
+                <div class="demo-code"></div>
+                <footer><p class="demo-message"></p><p class="demo-next"></p></footer>
+              </div>
+            </article>
+          </div>
+          <div class="demo-shared" aria-hidden="true">
+            <span class="demo-shared-label">shared workspace</span>
+            <span id="demo-files">empty</span>
+            <span id="demo-progress"></span>
+          </div>
+          <p class="demo-hint">
+            To run your own: {% if require_client_keys %}add an API key with the key button at the top, {% endif %}set a task above, then pick an agent below.
+          </p>
+        </section>
+
         <div class="timeline" id="timeline">
           <div class="empty-state">No turns yet. Set a task above and give an agent the mic.</div>
         </div>
@@ -122,6 +177,7 @@
   </aside>
   {% endif %}
 
+  <script src="{{ url_for('static', filename='demo.js') }}"></script>
   <script src="{{ url_for('static', filename='app.js') }}"></script>
 </body>
 </html>
