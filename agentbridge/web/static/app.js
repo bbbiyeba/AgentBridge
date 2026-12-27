@@ -449,6 +449,7 @@ replayPlay.addEventListener("click", () => {
 // One refresh at a time, since each adds to the entries the previous one left.
 let refreshing = Promise.resolve();
 let refreshesPending = 0;
+let request = new AbortController();
 
 function refresh() {
   refreshesPending += 1;
@@ -457,19 +458,29 @@ function refresh() {
 }
 
 // Gives up eventually, so that one lost request can't stop all later ones.
-function fetchState(query = "") {
-  return api(`/api/state${query}`, { signal: AbortSignal.timeout(30000) });
+async function fetchState(query = "") {
+  const thisRequest = request = new AbortController();
+  const timer = setTimeout(() => thisRequest.abort(), 15000);
+  try {
+    return await api(`/api/state${query}`, { signal: thisRequest.signal });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function refreshNow() {
   try {
     // Only the entries after the last one here. If the server's entry with
-    // that id isn't the same one, its ledger was reset (or, on Vercel, this
-    // is another instance with its own), so start again from the full state.
+    // that id isn't the same one, or the numbers don't add up, its ledger was
+    // reset or edited (or, on Vercel, this is another instance with its own),
+    // so start again from the full state. Also do that if the last entry
+    // can't be asked about, because it was written by hand without an id.
     const last = allEntries[allEntries.length - 1];
-    let state = await fetchState(last ? `?since=${last.id}` : "");
-    const sameLedger = Boolean(last) && state.since_timestamp === last.timestamp;
-    if (state.ok && last && !sameLedger) state = await fetchState();
+    const askSince = Boolean(last) && Number.isInteger(last.id) && Boolean(last.timestamp);
+    let state = await fetchState(askSince ? `?since=${last.id}` : "");
+    const sameLedger = askSince && state.ok && state.since_timestamp === last.timestamp
+      && state.entry_count === allEntries.length + state.entries.length;
+    if (state.ok && askSince && !sameLedger) state = await fetchState();
     if (!state.ok) throw new Error(state.error);
     if (pollFailed) {
       pollFailed = false;
@@ -480,11 +491,13 @@ async function refreshNow() {
 
     renderTask(state.task);
     document.getElementById("file-tree").textContent = state.file_tree || "(workspace is an empty canvas, or just empty)";
-    if (last && !sameLedger) lastDisplayKey = null; // redraw, even if there are just as many
-    allEntries = sameLedger ? allEntries.concat(state.entries) : state.entries || [];
+    const entries = sameLedger ? allEntries.concat(state.entries) : state.entries || [];
+    // Redraw if they're other entries, even if there are just as many.
+    if (!sameLedger && JSON.stringify(entries) !== JSON.stringify(allEntries)) lastDisplayKey = null;
+    allEntries = entries;
     turnBadge.textContent = `${allEntries.length} turn${allEntries.length === 1 ? "" : "s"}`;
     renderDisplayed();
-    await refreshAuthUI(state);
+    refreshAuthUI(state); // not awaited: it may load saved keys, and polling goes on meanwhile
   } catch (e) {
     if (!turnInFlight) {
       pollFailed = true;
@@ -514,6 +527,7 @@ document.querySelectorAll(".pick").forEach((btn) => {
       } else {
         turnStatus.textContent = `Turn #${data.entry.id} done — ${data.entry.agent} wrapped up.`;
         turnStatus.className = "composer-status ok";
+        request.abort(); // it may be stuck, or from before this turn
         await refresh();
       }
     } catch (e) {

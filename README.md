@@ -282,7 +282,7 @@ Two environment variables matter mostly on serverless hosts like Vercel:
 | Variable | What it does |
 |---|---|
 | `RATE_LIMIT_STORE=upstash` | Counts rate limits in Upstash Redis, so every server instance shares one count per visitor. By default each instance counts on its own, so the effective limit is "N per instance" and resets on every cold start. It uses the same Upstash credentials as saved keys (`UPSTASH_REDIS_REST_URL`/`TOKEN`, or `KV_REST_API_URL`/`TOKEN` from Vercel's integration). If Upstash is unreachable it falls back to per-instance limits (logged) rather than blocking requests. |
-| `PROVIDER_TIMEOUT_SECONDS` | How long to wait for Anthropic, OpenAI or Ollama before giving up. The defaults are 120 s, and 300 s for Ollama. Set it a little below your host's request time limit, so a slow reply ends with a clear "didn't respond" message instead of the platform cutting the request off. Retries count towards it too: a rate limit, a server error or a dropped connection is retried up to twice, after the wait the provider asks for, as long as that fits in this time. |
+| `PROVIDER_TIMEOUT_SECONDS` | How long to wait for Anthropic, OpenAI or Ollama before giving up. The defaults are 120 s, and 300 s for Ollama. Set it a little below your host's request time limit, so a slow reply ends with a clear "didn't respond" message instead of the platform cutting the request off. Retries count towards it too: a rate limit, a server error or a dropped connection is retried up to twice, after the wait the provider asks for, as long as at least a quarter of this time is left after it. |
 
 ## Site integrations (Gmail, Google Drive, Figma, GitHub, Calendly)
 
@@ -511,8 +511,8 @@ older than 0.5, the request is sent again without it. A reply that still
 arrives with the JSON inside a code block or some prose is parsed the same way
 as before.
 
-An enforced reply has every key every time, because that's all the strict modes
-allow: both `content` and `edits`, with `null` or `[]` for the unused one, and
+An enforced reply has every key every time, because OpenAI's strict mode
+requires that: both `content` and `edits`, with `null` or `[]` for the unused one, and
 `"unique": true` on each edit. That flag changes nothing. It's there because
 Anthropic's documentation warns that a list can stop after one item if the
 items end in long text.
@@ -553,11 +553,13 @@ of the Python app at all, just living in the same repo for convenience.
 ## Notes and limitations
 
 - Turns are applied one at a time, also when several workers, or the web UI
-  and the CLI, share a workspace. If another turn was applied while an agent
-  was working, the agent's result is rejected with a message to run the turn
-  again, so it can't overwrite newer work. A result submitted without the
-  `version` from `/api/turn/prepare`, like an older worker's, skips that check,
-  and files you change by hand in the meantime aren't noticed.
+  and the CLI, share a `mailboard.json`. (On Windows that only holds within one
+  process, so don't run the web UI and the CLI there at the same time.) If
+  another turn was applied while an agent was working, the agent's result is
+  rejected with a message to run the turn again, so it can't overwrite newer
+  work. A result submitted without the `version` from `/api/turn/prepare`, like
+  an older worker's, skips that check, and files you change by hand in the
+  meantime aren't noticed.
 - A reply that isn't valid JSON, or has a file entry that can't be applied as
   written (an edit whose `find` text doesn't match exactly once, for example),
   makes the turn fail with an error instead of silently guessing.

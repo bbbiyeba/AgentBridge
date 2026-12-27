@@ -68,7 +68,10 @@ class Mailboard:
         Inside it, call append() with that ledger; without it, append() waits
         for the lock itself."""
         with self._locked():
-            yield self._read()
+            ledger = self._read()
+            if not isinstance(ledger, dict):
+                raise ValueError(f"{self.path.name} doesn't hold a ledger")
+            yield ledger
 
     def _read(self) -> dict:
         with self.path.open("r", encoding="utf-8") as f:

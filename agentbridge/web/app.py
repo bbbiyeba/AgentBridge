@@ -161,10 +161,10 @@ def create_app(config: Config) -> Flask:
     @app.get("/api/state")
     def state():
         """Everything the dashboard shows. With ?since=<entry id>, only the
-        entries after that one, plus that entry's timestamp: a ledger that
-        was reset starts again at 1, and the timestamp is how a page can tell
-        that the entries it holds are from another ledger (null if there's no
-        entry with that id)."""
+        entries after that one, plus that entry's timestamp (null if there's
+        no such entry) and the number of entries in all. Those two tell a page
+        whether what it holds is still the start of this ledger, which may
+        have been reset, or had entries removed by hand."""
         data = mailboard.state()
         since = request.args.get("since")
         if since is not None:
@@ -172,9 +172,16 @@ def create_app(config: Config) -> Flask:
                 since = int(since)
             except ValueError:
                 raise BadRequest("'since' must be the id of a ledger entry") from None
-            entries = data.get("entries", [])
-            data["entries"] = [e for e in entries if e["id"] > since]
-            data["since_timestamp"] = next((e["timestamp"] for e in reversed(entries) if e["id"] == since), None)
+            # By position, because ids repeat once entries were removed.
+            entries = data.get("entries") or []
+            ids = [e.get("id") if isinstance(e, dict) else None for e in entries]
+            at = next((i for i in reversed(range(len(ids))) if ids[i] == since), None)
+            if at is None:
+                data["entries"] = [e for e, id_ in zip(entries, ids) if isinstance(id_, int) and id_ > since]
+            else:
+                data["entries"] = entries[at + 1 :]
+            data["since_timestamp"] = None if at is None else entries[at].get("timestamp")
+            data["entry_count"] = len(entries)
         data["ok"] = True
         data["agents"] = [
             {"name": a.name, "provider": a.provider, "model": a.model} for a in config.agents
