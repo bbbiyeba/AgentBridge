@@ -557,9 +557,12 @@ of the Python app at all, just living in the same repo for convenience.
   process, so don't run the web UI and the CLI there at the same time.) If
   another turn was applied while an agent was working, the agent's result is
   rejected with a message to run the turn again, so it can't overwrite newer
-  work. A result submitted without the `version` from `/api/turn/prepare`, like
-  an older worker's, skips that check, and files you change by hand in the
-  meantime aren't noticed.
+  work. `agentbridge run` runs it again by itself, as one of its `--turns`. A
+  result submitted without the `version` from `/api/turn/prepare`, like an older
+  worker's, skips that check, and a new task or files you change by hand in the
+  meantime aren't noticed. On a host where every server instance has its own
+  ledger, as on Vercel, a worker's result is also rejected if it reaches another
+  instance than its prompt came from.
 - A reply that isn't valid JSON, or has a file entry that can't be applied as
   written (an edit whose `find` text doesn't match exactly once, for example),
   makes the turn fail with an error instead of silently guessing.

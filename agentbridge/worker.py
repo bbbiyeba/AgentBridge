@@ -46,6 +46,10 @@ def _request(req: urllib.request.Request | str, timeout: float) -> dict:
             detail = e.read().decode("utf-8", errors="replace")
         except (OSError, http.client.HTTPException):
             detail = "(the error message was cut off)"
+        try:
+            detail = json.loads(detail)["error"]  # AgentBridge's own errors
+        except (ValueError, KeyError, TypeError):
+            pass
         raise WorkerError(f"{url} returned HTTP {e.code}: {detail}", status=e.code) from e
     except TimeoutError as e:
         raise WorkerError(f"{url} didn't respond within {timeout}s") from e

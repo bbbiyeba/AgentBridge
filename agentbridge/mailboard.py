@@ -21,9 +21,10 @@ def _now() -> str:
 
 def ledger_version(ledger: dict) -> str:
     """Different after every turn. It covers all of the last entry, because
-    ids alone start again at 1 when a ledger is reset."""
-    last = ledger.get("entries", [])[-1:]
-    return hashlib.sha256(json.dumps(last).encode()).hexdigest()[:16]
+    ids alone start again at 1 when a ledger is reset. (A ledger that was
+    empty before and is again after a reset does look the same.)"""
+    last = (ledger.get("entries") or [])[-1:]
+    return hashlib.sha256(json.dumps(last, sort_keys=True).encode()).hexdigest()[:16]
 
 
 class Mailboard:

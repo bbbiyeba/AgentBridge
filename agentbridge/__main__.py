@@ -28,9 +28,12 @@ def cmd_run(args: argparse.Namespace) -> None:
         for f in entry["files"]:
             print(f"    {f['action']}: {f['path']}")
 
+    def show_stale(error: Exception) -> None:
+        print(f"{error} Running it again.".replace(" Run the turn again.", ""), file=sys.stderr)
+
     orchestrator = Orchestrator(config, mailboard)
     try:
-        orchestrator.run(max_turns=args.turns, start_agent=args.agent, on_turn=show)
+        orchestrator.run(max_turns=args.turns, start_agent=args.agent, on_turn=show, on_stale=show_stale)
     except (ProviderError, KeyError, ValueError, OSError) as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)

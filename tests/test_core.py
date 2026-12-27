@@ -34,7 +34,7 @@ from unittest import mock
 
 from agentbridge import auth, config, keystore, mailboard, orchestrator, providers, worker
 from agentbridge.config import AgentConfig, Config, Settings
-from agentbridge.mailboard import Mailboard
+from agentbridge.mailboard import Mailboard, ledger_version
 from agentbridge.orchestrator import (
     RESPONSE_CONTRACT,
     RESPONSE_SCHEMA,
@@ -410,6 +410,38 @@ class StaleTurnTests(TmpDirCase):
         with self.assertRaisesRegex(StaleTurnError, "workspace changed .* Run the turn again"):
             self.write("stale", version, "reviewer")
         self.assertEqual((self.mb.state(), (self.ws / "a.txt").read_text()), before)
+
+    def interrupted_chat(self, *others):
+        """A provider during whose calls other turns are applied, for as long
+        as there are any in `others`."""
+        others = list(others)
+
+        def chat(*args, **kwargs):
+            if others:
+                self.write(others.pop(0))
+            return json.dumps({"message": "mine", "files": [], "handoff": "reviewer"})
+
+        return mock.patch("agentbridge.orchestrator.chat", chat)
+
+    def test_run_takes_a_rejected_turn_again(self):
+        stale = []
+        with self.interrupted_chat("other 1", "other 2"):
+            results = self.orch.run(max_turns=4, start_agent="architect", on_stale=stale.append)
+        self.assertEqual([e["agent"] for e in results], ["architect", "reviewer"])
+        self.assertEqual(self.messages(), ["other 1", "other 2", "mine", "mine"])
+        self.assertEqual([type(e) for e in stale], [StaleTurnError] * 2)
+
+    def test_run_that_ends_on_a_rejected_turn_says_so(self):
+        with self.interrupted_chat("other 1", "other 2"), self.assertRaises(StaleTurnError):
+            self.orch.run(max_turns=2, start_agent="architect")
+        self.assertEqual(self.messages(), ["other 1", "other 2"])
+
+    def test_same_version_if_the_ledger_was_only_saved_again(self):
+        self.write("1")
+        version = ledger_version(self.mb.state())
+        self.mb.path.write_text(json.dumps(self.mb.state(), sort_keys=True))
+        self.assertEqual(ledger_version(self.mb.state()), version)
+        self.assertEqual(ledger_version({"entries": None}), ledger_version({}))
 
     def test_applied_if_nothing_happened_since(self):
         for text in ("1", "2"):
@@ -1074,6 +1106,7 @@ class SubmitTokenTests(WebAppTests):
         self.assertEqual(resp.status_code, 409)
         self.assertRegex(resp.get_json()["error"], "workspace changed .* Run the turn again")
         self.assertEqual((self.ws / "w.txt").read_text(), "1")
+        self.assertEqual(submit("2", version="").status_code, 409)
         self.assertEqual(submit("3").status_code, 200)  # an older worker, which sends no version
         self.assertEqual(submit("4", version=None).status_code, 200)
         for bad in (1, ["x"], {}, False):
@@ -1415,6 +1448,12 @@ class RetryTests(unittest.TestCase):
 
 
 class WorkerTests(unittest.TestCase):
+    def test_rejection_is_shown_as_the_server_words_it(self):
+        error = http_error(409, b'{"ok": false, "error": "The workspace changed. Run the turn again."}')
+        with mock.patch("urllib.request.urlopen", side_effect=error), \
+             self.assertRaisesRegex(worker.WorkerError, r"HTTP 409: The workspace changed\. Run the turn again\.$"):
+            worker.whose_turn("http://h")
+
     def test_odd_answers_are_worker_errors(self):
         # Anything else would end a watching worker.
         for answer in (b"null", b"[]", b"5", b"<html>"):

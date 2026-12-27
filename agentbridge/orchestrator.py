@@ -596,14 +596,23 @@ class Orchestrator:
             agent["name"], parsed["message"], parsed["files"], parsed.get("handoff"), prepared["version"]
         )
 
-    def run(self, max_turns: int | None = None, start_agent: str | None = None, on_turn=None) -> list[dict]:
-        """`on_turn` is called with each turn's ledger entry as it finishes."""
+    def run(self, max_turns: int | None = None, start_agent: str | None = None, on_turn=None, on_stale=None) -> list[dict]:
+        """`on_turn` is called with each turn's ledger entry as it finishes.
+        A turn that's rejected because of someone else's is run again, which
+        counts towards `max_turns`; `on_stale` is called with that error."""
         if max_turns is None:
             max_turns = self.config.settings.max_turns
         results = []
         next_agent = start_agent
-        for _ in range(max_turns):
-            entry = self.take_turn(next_agent)
+        for turn in range(1, max_turns + 1):
+            try:
+                entry = self.take_turn(next_agent)
+            except StaleTurnError as e:
+                if turn == max_turns:
+                    raise
+                if on_stale:
+                    on_stale(e)
+                continue
             results.append(entry)
             if on_turn:
                 on_turn(entry)
