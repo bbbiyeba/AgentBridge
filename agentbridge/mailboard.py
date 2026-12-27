@@ -61,10 +61,11 @@ class Mailboard:
         for the lock itself."""
         with self._locked():
             ledger = self._read()
-            if not isinstance(ledger, dict):
+            # Missing or null entries, in a file edited by hand, are none.
+            entries = isinstance(ledger, dict) and (ledger.get("entries") or [])
+            if not isinstance(entries, list):
                 raise ValueError(f"{self.path.name} doesn't hold a ledger")
-            if not ledger.get("entries"):
-                ledger["entries"] = []  # missing or null, in a file edited by hand
+            ledger["entries"] = entries
             yield ledger
 
     def _read(self) -> dict:
