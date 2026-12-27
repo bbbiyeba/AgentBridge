@@ -603,7 +603,10 @@ class Orchestrator:
         if max_turns is None:
             max_turns = self.config.settings.max_turns
         results = []
-        next_agent = start_agent
+        # By name from the start, so that a rejected first turn is taken again
+        # by the same agent, not by whoever the other turn handed off to.
+        queued = self._find_agent(self.mailboard.next_agent) or self.config.agents[0]
+        next_agent = start_agent or queued.name
         for turn in range(1, max_turns + 1):
             try:
                 entry = self.take_turn(next_agent)

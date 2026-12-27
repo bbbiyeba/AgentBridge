@@ -431,6 +431,12 @@ class StaleTurnTests(TmpDirCase):
         self.assertEqual(self.messages(), ["other 1", "other 2", "mine", "mine"])
         self.assertEqual([type(e) for e in stale], [StaleTurnError] * 2)
 
+    def test_run_without_a_named_agent_stays_with_the_queued_one(self):
+        self.write("0", handoff="reviewer")
+        with self.interrupted_chat("other"):  # which leaves nobody queued
+            results = self.orch.run(max_turns=2)
+        self.assertEqual([e["agent"] for e in results], ["reviewer"])
+
     def test_run_that_ends_on_a_rejected_turn_says_so(self):
         with self.interrupted_chat("other 1", "other 2"), self.assertRaises(StaleTurnError):
             self.orch.run(max_turns=2, start_agent="architect")
