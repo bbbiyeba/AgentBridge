@@ -15,18 +15,13 @@ from email.utils import parsedate_to_datetime
 # own SDK does by default, and integrations/http.py too.
 MAX_ATTEMPTS = 3
 FIRST_WAIT_SECONDS = 0.5
-# With less time than this left there's no point in another attempt: it would
-# only replace a useful error ("overloaded") with a timeout.
-MIN_ATTEMPT_SECONDS = 5
+# With less than this part of the timeout left there's no point in another
+# attempt: it would likely only be cut off, and the provider may bill for it.
+MIN_TIME_LEFT = 0.25
 
 
 class ProviderError(RuntimeError):
-    """Raised when a provider HTTP call fails or returns something unexpected.
-    `status` is the HTTP status, if the provider answered with an error."""
-
-    def __init__(self, message: str, status: int | None = None):
-        super().__init__(message)
-        self.status = status
+    """Raised when a provider HTTP call fails or returns something unexpected."""
 
 
 def provider_timeout(default: float) -> float:
@@ -46,15 +41,21 @@ def provider_timeout(default: float) -> float:
     return value
 
 
-def post_json(url: str, body: dict, headers: dict, timeout: float = 120) -> dict:
+def post_json(url: str, body: dict, headers: dict, timeout: float = 120, optional: str | None = None) -> dict:
     """POSTs `body` and returns the JSON reply. Rate limits (429), server
     errors (5xx, including Anthropic's 529 "overloaded") and dropped
-    connections are retried. `timeout` covers the whole call, retries and the
-    waits between them included, not each attempt."""
+    connections are retried. All attempts and the waits between them share
+    one `timeout`. (As always with urllib, a reply that trickles in can take
+    longer: it only limits the time without any data.)
+
+    `optional` is a key of `body` that not every model or version supports.
+    If the provider answers with a 400 that names it, the request is sent
+    without it."""
     data = json.dumps(body).encode("utf-8")
     deadline = time.monotonic() + timeout
     time_left = timeout
     attempt = 1
+    earlier = ""
     while True:
         try:
             # A new Request every time: behind a proxy urllib rewrites the
@@ -71,26 +72,36 @@ def post_json(url: str, body: dict, headers: dict, timeout: float = 120) -> dict
                 raw = resp.read()
             break
         except urllib.error.HTTPError as e:
-            cause, error = e, f"{url} returned HTTP {e.code}: {_error_body(e)}"
+            detail = _error_body(e)
+            if e.code == 400 and optional in body and optional in detail and time.monotonic() < deadline:
+                data = json.dumps({k: v for k, v in body.items() if k != optional}).encode("utf-8")
+                optional = None
+                time_left = deadline - time.monotonic()
+                continue
+            cause, error = e, f"{url} returned HTTP {e.code}: {detail}"
             retry, retry_after = _retryable(e), _retry_after(e)
         except TimeoutError as e:
             # A slow generation that outlasts `timeout` raises a bare
             # TimeoutError, which URLError doesn't cover.
-            raise ProviderError(f"{url} didn't respond within {timeout}s") from e
+            raise ProviderError(f"{url} didn't respond within {timeout}s{earlier}") from e
         except (OSError, http.client.HTTPException) as e:
             # URLError (can't connect) plus connections dropped mid-response.
             reason = getattr(e, "reason", e)
             cause, error = e, f"Could not reach {url}: {reason}"
             retry, retry_after = _dropped(reason), 0
+        except ValueError:
+            # http.client's own message shows the header, which is the key.
+            raise ProviderError("The API key has a line break or another character that can't be sent in it") from None
 
         wait = max(FIRST_WAIT_SECONDS * 2 ** (attempt - 1), retry_after)
         time_left = deadline - time.monotonic() - wait
-        if not retry or attempt == MAX_ATTEMPTS or time_left < MIN_ATTEMPT_SECONDS:
+        if not retry or attempt == MAX_ATTEMPTS or time_left < timeout * MIN_TIME_LEFT:
             if attempt > 1:
                 error += f" (tried {attempt} times)"
-            if retry_after > 0:
+            if retry and retry_after > 0:
                 error += f" (it asks for a wait of {math.ceil(retry_after)}s before the next try)"
-            raise ProviderError(error, status=getattr(cause, "code", None)) from cause
+            raise ProviderError(error) from cause
+        earlier = f" (attempt {attempt + 1}; the one before failed with: {error})"
         time.sleep(wait)
         attempt += 1
     try:

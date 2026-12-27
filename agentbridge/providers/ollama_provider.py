@@ -22,7 +22,7 @@ def chat(
         # not JSON with the right keys.
         body[SCHEMA_OPTION] = schema
     # Local models are slow, hence the longer default.
-    data = post_json(f"{host}/api/chat", body, headers={}, timeout=provider_timeout(300))
+    data = post_json(f"{host}/api/chat", body, headers={}, timeout=provider_timeout(300), optional=SCHEMA_OPTION)
     try:
         return data["message"]["content"]
     except KeyError as e:

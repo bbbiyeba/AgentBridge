@@ -309,6 +309,16 @@ class PromptOrderTests(TmpDirCase):
         self.assertNotIn('<file path="b">', prompt)
         self.assertIn("Not shown: b (10 chars, over the context budget)", prompt)
 
+        self.assertGreater(prompt.index("Not shown: "), prompt.index("FILE TREE"))
+
+    def test_odd_entries_from_long_ago_do_no_harm(self):
+        ledger = self.orch.mailboard.state()
+        ledger["entries"] = [None, "x", {"files": None}, {"files": 5}, {"files": [None, {"path": None}, {"path": ["a"]}]}]
+        self.orch.mailboard.path.write_text(json.dumps(ledger))
+        self.turn(a="1")
+        self.turn(b="1")
+        self.assertIn('<file path="a">', self.orch.prepare_turn("reviewer")["user_prompt"])
+
     def test_empty_workspace(self):
         prepared = self.orch.prepare_turn("reviewer")
         self.assertEqual(prepared["user_prompt"].count("(none)"), 2)
@@ -1005,7 +1015,7 @@ class RetryTests(unittest.TestCase):
         self.slept.append(seconds)
         self.now += seconds
 
-    def post(self, *outcomes, timeout=60, call_takes=0):
+    def post(self, *outcomes, timeout=60, call_takes=0, optional=None):
         """Calls a provider that answers each attempt with the next outcome:
         an exception to raise or a response."""
         remaining = list(outcomes)
@@ -1021,7 +1031,7 @@ class RetryTests(unittest.TestCase):
             return outcome
 
         with mock.patch("urllib.request.urlopen", urlopen):
-            return provider_http.post_json("https://api.test/v1", {"q": 1}, {"x-api-key": "k"}, timeout=timeout)
+            return provider_http.post_json("https://api.test/v1", {"q": 1}, {"x-api-key": "k"}, timeout=timeout, optional=optional)
 
     @staticmethod
     def breaks_while_reading(error):
@@ -1037,6 +1047,7 @@ class RetryTests(unittest.TestCase):
             urllib.error.URLError(ConnectionResetError("reset")),  # while still sending
             urllib.error.URLError(BrokenPipeError()),
             urllib.error.URLError(ssl.SSLEOFError()),
+            urllib.error.URLError(ssl.SSLZeroReturnError()),
             self.breaks_while_reading(http.client.IncompleteRead(b"{")),
             self.breaks_while_reading(ConnectionResetError("reset")),
         ):
@@ -1087,10 +1098,31 @@ class RetryTests(unittest.TestCase):
         with self.assertRaisesRegex(ProviderError, "HTTP 429: slow down.*wait of 90s"):
             self.post(http_error(429, b"slow down", {"Retry-After": "90"}), timeout=60)
         self.assertEqual(self.slept, [])
-        # Time for the wait but not for an answer.
+        # Time for the wait but probably not for an answer.
         with self.assertRaisesRegex(ProviderError, "HTTP 529"):
-            self.post(http_error(529), timeout=60, call_takes=57)
+            self.post(http_error(529), timeout=60, call_takes=45)
         self.assertEqual(self.slept, [])
+        self.post(http_error(529), FakeResp({}), timeout=60, call_takes=44)
+        self.post(http_error(529), FakeResp({}), timeout=3)
+
+    def test_a_timeout_after_a_retry_still_says_what_went_wrong_first(self):
+        with self.assertRaisesRegex(ProviderError, r"didn't respond within 60s \(attempt 2; .*HTTP 429: slow down"):
+            self.post(http_error(429, b"slow down", {"Retry-After": "2"}), TimeoutError())
+
+    def test_asking_without_the_option_shares_the_timeout(self):
+        with mock.patch.object(provider_http, "_error_body", return_value="q: not supported"):
+            self.post(http_error(429), http_error(400), FakeResp({}), timeout=60, call_takes=10, optional="q")
+        self.assertEqual(self.timeouts, [60, 49.5, 39.5])
+        self.assertEqual([json.loads(r.data) for r in self.requests], [{"q": 1}, {"q": 1}, {}])
+
+    def test_unusable_key_is_not_shown(self):
+        # The real http.client, which rejects the header before sending it.
+        with mock.patch("http.client.HTTPSConnection.connect"):
+            for key in ("sk-secret\nabc", "sk-secret\u201c"):
+                with self.assertRaisesRegex(ProviderError, "The API key has") as caught:
+                    provider_http.post_json("https://api.test/v1", {}, {"x-api-key": key})
+                self.assertNotIn("secret", str(caught.exception))
+                self.assertTrue(caught.exception.__suppress_context__)
 
     def test_an_error_whose_text_is_cut_off_is_still_that_error(self):
         def cut_off():
@@ -1333,8 +1365,28 @@ class ProviderConfigTests(unittest.TestCase):
                 self.assertTrue(all(b["type"] == "text" and b["text"] for b in blocks))
                 marked = [i for i, b in enumerate(blocks) if b.get("cache_control") == {"type": "ephemeral"}]
                 self.assertEqual(len(marked), min(points, 4))  # more than four is an error
-                self.assertEqual(marked[-1], points - 1)  # everything up to the last point
+                self.assertEqual(marked[-1], len(blocks) - 2)  # everything up to the last point
+                self.assertTrue(all(b - a <= 20 for a, b in zip([-1, *marked], marked)))
                 self.assertEqual(blocks[-1], {"type": "text", "text": "changes every turn"})
+
+    def test_a_changed_file_only_loses_the_cache_from_there_on(self):
+        # Anthropic's rule: up to each marker, the longest of the last 20
+        # block ends that was marked last time.
+        def ends(texts):
+            points = list(itertools.accumulate(map(len, texts)))
+            content = self.capture(anthropic_provider, self.ANTHROPIC_OK, text="".join(texts) + "!",
+                                   cache_points=points)["body"]["messages"][0]["content"]
+            starts = list(itertools.accumulate(b["text"] for b in content))
+            return starts, [i for i, b in enumerate(content) if "cache_control" in b]
+
+        for count in (8, 40, 79, 80, 81, 83, 100, 103, 160, 161, 200, 400):
+            files = [f"<{n}>" for n in range(count)]
+            before, marked_before = ends(files)
+            stored = {before[i] for i in marked_before}
+            for changed in (count // 2, count * 9 // 10):
+                after, marked = ends(files[:changed] + files[changed + 1 :])
+                reused = max((len(after[j]) for i in marked for j in range(max(0, i - 19), i + 1) if after[j] in stored), default=0)
+                self.assertGreater(reused / len("".join(files[:changed])), 0.45, (count, changed))
 
     def test_other_providers_get_the_same_text_as_plain_strings(self):
         for provider, reply, credential in ((openai_provider, self.OPENAI_OK, "k"), (ollama_provider, self.OLLAMA_OK, self.OLLAMA_HOST)):

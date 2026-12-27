@@ -11,6 +11,9 @@ SCHEMA_OPTION = "output_config"
 MAX_TOKENS = 16000
 # The most a request may have.
 CACHE_MARKERS = 4
+# For each marker Anthropic looks for a stored start of the prompt among the
+# 20 blocks up to it, so this many blocks leave no gap between four markers.
+MAX_STABLE_BLOCKS = 80
 
 
 def chat(
@@ -41,7 +44,7 @@ def chat(
         "x-api-key": api_key,
         "anthropic-version": ANTHROPIC_VERSION,
     }
-    data = post_json(API_URL, body, headers, timeout=provider_timeout(120))
+    data = post_json(API_URL, body, headers, timeout=provider_timeout(120), optional=SCHEMA_OPTION)
     stop_reason = data.get("stop_reason")
     if stop_reason == "max_tokens":
         raise ProviderError(
@@ -71,9 +74,14 @@ def _cacheable_blocks(text: str, cache_points: list[int]) -> list[dict]:
     Anthropic stores the prompt up to each marker, system prompt included,
     and on the next request reuses the longest stored start that is still the
     same. The markers are spread out so that when a block changes, whatever
-    comes before the previous marker is still reused. Marking more places
+    comes before the previous marker is still reused. With many files, several
+    share a block, or the markers would be too far apart for that. Marking more places
     costs nothing extra, and a start that is too short to store (under 1,024
     tokens for Claude Sonnet 5; it depends on the model) is billed as usual."""
+    per_block = 1
+    while len(cache_points) > per_block * MAX_STABLE_BLOCKS:
+        per_block *= 2  # doubled, so most blocks still end where they did
+    cache_points = [*cache_points[per_block - 1 : -1 : per_block], cache_points[-1]]
     edges = [0, *cache_points, len(text)]
     blocks = [{"type": "text", "text": text[start:end]} for start, end in zip(edges, edges[1:])]
     for i in range(1, CACHE_MARKERS + 1):
