@@ -17,10 +17,11 @@ from .providers import chat
 # blocks, or file contents that themselves contain ``` fences.
 FENCE_RE = re.compile(r"```(?:json)?[ \t]*\n?(.*?)```", re.DOTALL)
 NEWLINE_RE = re.compile(r"\r\n|\r|\n")
-# Other turns wait while a diff is made. How long that may take, and how many
-# pairs of equal lines a single search for a match may look at.
+# Other turns wait while diffs are made. How long that may take for all of a
+# turn's files, and how many pairs of equal lines a file may have: a search for
+# a match looks at all of them, and can't be stopped halfway.
 MAX_DIFF_SECONDS = 1.0
-MAX_DIFF_PAIRS = 2_000_000
+MAX_DIFF_PAIRS = 10_000_000
 
 # Providers that use a secret API key (as opposed to ollama's plain host URL).
 # When settings.require_client_keys is on, turns for these providers must
@@ -285,7 +286,7 @@ class _QuickMatcher(difflib.SequenceMatcher):
     when its time is up. What's left then counts as replaced, which makes a
     longer diff but still a correct one."""
 
-    def __init__(self, a: list[str], b: list[str]):
+    def __init__(self, a: list[str], b: list[str], deadline: float):
         shorter = min(len(a), len(b))
         self.before = next((i for i in range(shorter) if a[i] != b[i]), shorter)
         shorter -= self.before
@@ -293,7 +294,7 @@ class _QuickMatcher(difflib.SequenceMatcher):
         a, b = (lines[self.before : len(lines) - self.after] for lines in (a, b))
         super().__init__(None, a, b)
         too_much = sum(len(self.b2j.get(line, ())) for line in a) > MAX_DIFF_PAIRS
-        self.deadline = time.monotonic() + (0 if too_much else MAX_DIFF_SECONDS)
+        self.deadline = 0 if too_much else deadline
 
     def find_longest_match(self, alo=0, ahi=None, blo=0, bhi=None):
         if time.monotonic() >= self.deadline:
@@ -308,8 +309,11 @@ class _QuickMatcher(difflib.SequenceMatcher):
         return [code for code in codes if code[1] < code[2] or code[3] < code[4]]  # without the empty ones
 
 
-def diff_for(old: str | None, new: str, path: str) -> str:
-    """Like difflib.unified_diff, but it never takes much over a second."""
+def diff_for(old: str | None, new: str, path: str, deadline: float | None = None) -> str:
+    """Like difflib.unified_diff, but it takes no longer than about
+    MAX_DIFF_SECONDS, or until `deadline` (on the time.monotonic() clock)."""
+    if deadline is None:
+        deadline = time.monotonic() + MAX_DIFF_SECONDS
     a, b = (old or "").splitlines(keepends=True), new.splitlines(keepends=True)
 
     def line_range(start: int, end: int) -> str:
@@ -317,7 +321,7 @@ def diff_for(old: str | None, new: str, path: str) -> str:
         return str(end) if end - start == 1 else f"{start + (end > start)},{end - start}"
 
     diff = []
-    for group in _QuickMatcher(a, b).get_grouped_opcodes(3):
+    for group in _QuickMatcher(a, b, deadline).get_grouped_opcodes(3):
         diff.append(f"@@ -{line_range(group[0][1], group[-1][2])} +{line_range(group[0][3], group[-1][4])} @@\n")
         for tag, a1, a2, b1, b2 in group:
             if tag == "equal":
@@ -440,6 +444,7 @@ class Orchestrator:
         with self.mailboard.locked() as ledger:
             root = self.workspace.resolve()
             writes, applied = self._validate_files(files), []
+            deadline = time.monotonic() + MAX_DIFF_SECONDS
             try:
                 for target, rel, content, newline in writes:
                     old_content = target.read_text(encoding="utf-8", errors="replace") if target.exists() else None
@@ -453,7 +458,7 @@ class Orchestrator:
                         {
                             "path": target.relative_to(root).as_posix(),
                             "action": "modified" if old_content is not None else "created",
-                            "diff": diff_for(old_content, content, rel),
+                            "diff": diff_for(old_content, content, rel, deadline),
                         }
                     )
             finally:

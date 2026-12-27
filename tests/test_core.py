@@ -31,7 +31,7 @@ from email.utils import format_datetime
 from pathlib import Path
 from unittest import mock
 
-from agentbridge import auth, config, keystore, mailboard, providers, worker
+from agentbridge import auth, config, keystore, mailboard, orchestrator, providers, worker
 from agentbridge.config import AgentConfig, Config, Settings
 from agentbridge.mailboard import Mailboard
 from agentbridge.orchestrator import (
@@ -452,16 +452,35 @@ class EditTests(TmpDirCase):
         self.assertEqual([len(e["files"]) for e in self.mb.entries()], [1, 2])
 
     def test_ledger_that_is_not_one_stops_the_turn(self):
-        self.mb.path.write_text("null")
-        with self.assertRaisesRegex(ValueError, "doesn't hold a ledger"):
-            self.orch.apply_turn("architect", "m", [{"path": "new.txt", "content": "x"}], None)
-        self.assertFalse((self.ws / "new.txt").exists())
+        for text in ("null", "[]", '{"entries": "x"}', '{"entries": {"a": 1}}'):
+            self.mb.path.write_text(text)
+            with self.assertRaisesRegex(ValueError, "doesn't hold a ledger"):
+                self.orch.apply_turn("architect", "m", [{"path": "new.txt", "content": "x"}], None)
+            self.assertFalse((self.ws / "new.txt").exists())
+
+    def test_all_diffs_of_a_turn_share_one_time_limit(self):
+        old = "".join(f"row {n}\n" for n in range(6000))
+        new = "".join(f"new {n}\n" if n % 2 else f"row {n}\n" for n in range(6000))
+        names = [f"{n}.txt" for n in range(6)]
+        for name in names:
+            (self.ws / name).write_text(old)
+        started = time.monotonic()
+        with mock.patch.object(orchestrator, "MAX_DIFF_SECONDS", 0.2):
+            entry = self.orch.apply_turn("architect", "m", [{"path": name, "content": new} for name in names], None)
+        self.assertLess(time.monotonic() - started, 1)  # not 6 x 0.2 s
+        self.assertEqual(len(entry["files"]), 6)
+        self.assertIn("\n@@ -1,6000 +1,6000 @@\n", entry["files"][-1]["diff"])
 
     def test_diff_shows_the_change_with_the_right_line_numbers(self):
         old = [f"{n}\n" for n in range(1, 41)]
         for new in (old[:19] + ["x\n"] + old[20:], old[:19] + old[20:], old + ["end"], ["start\n"] + old, old[:5] + ["x\n"] + old[5:30], []):
             expected = "".join(difflib.unified_diff(old, new, fromfile="a/f", tofile="b/f"))
             self.assertEqual(diff_for("".join(old), "".join(new), "f"), expected)
+
+    def test_diff_of_tiny_files(self):
+        self.assertEqual(diff_for("x\n", "x\nx\n", "f"), "--- a/f\n+++ b/f\n@@ -1 +1,2 @@\n x\n+x\n")
+        self.assertEqual(diff_for(None, "x\n", "f"), "--- a/f\n+++ b/f\n@@ -0,0 +1 @@\n+x\n")
+        self.assertEqual((diff_for("", "", "f"), diff_for("x\n", "x\n", "f")), ("", ""))
 
     def test_diff_keeps_the_unchanged_lines_that_patch_tools_need(self):
         # Three on either side, unless the file ends first.
