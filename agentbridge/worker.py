@@ -42,7 +42,10 @@ def _request(req: urllib.request.Request | str, timeout: float) -> dict:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read()
     except urllib.error.HTTPError as e:
-        detail = e.read().decode("utf-8", errors="replace")
+        try:
+            detail = e.read().decode("utf-8", errors="replace")
+        except (OSError, http.client.HTTPException):
+            detail = "(the error message was cut off)"
         raise WorkerError(f"{url} returned HTTP {e.code}: {detail}", status=e.code) from e
     except TimeoutError as e:
         raise WorkerError(f"{url} didn't respond within {timeout}s") from e
@@ -51,10 +54,13 @@ def _request(req: urllib.request.Request | str, timeout: float) -> dict:
         # for a malformed --server -- all reported, none crash watch().
         raise WorkerError(f"Could not reach {url}: {getattr(e, 'reason', e)}") from e
     try:
-        return json.loads(raw.decode("utf-8"))
-    except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        answer = json.loads(raw.decode("utf-8"))
+        if not isinstance(answer, dict):
+            raise ValueError("not a JSON object")
+        return answer
+    except ValueError as e:
         # e.g. a login wall or platform error page served with HTTP 200
-        raise WorkerError(f"{url} returned a page that isn't JSON -- is --server pointing at AgentBridge?") from e
+        raise WorkerError(f"{url} returned a page that isn't AgentBridge's JSON -- is --server pointing at it?") from e
 
 
 def _get(url: str) -> dict:

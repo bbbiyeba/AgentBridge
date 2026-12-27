@@ -75,9 +75,11 @@ def _cacheable_blocks(text: str, cache_points: list[int]) -> list[dict]:
     and on the next request reuses the longest stored start that is still the
     same. The markers are spread out so that when a block changes, whatever
     comes before the previous marker is still reused. With many files, several
-    share a block, or the markers would be too far apart for that. Marking more places
-    costs nothing extra, and a start that is too short to store (under 1,024
-    tokens for Claude Sonnet 5; it depends on the model) is billed as usual."""
+    share a block, or the markers would be too far apart for that; the price
+    is that a new file at the end can cost the last marker's part. Marking more
+    places costs nothing extra, and a start that is too short to store (under
+    1,024 tokens for Claude Sonnet 5; it depends on the model) is billed as
+    usual."""
     per_block = 1
     while len(cache_points) > per_block * MAX_STABLE_BLOCKS:
         per_block *= 2  # doubled, so most blocks still end where they did

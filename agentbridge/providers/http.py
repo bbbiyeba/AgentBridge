@@ -76,6 +76,7 @@ def post_json(url: str, body: dict, headers: dict, timeout: float = 120, optiona
             if e.code == 400 and optional in body and optional in detail and time.monotonic() < deadline:
                 data = json.dumps({k: v for k, v in body.items() if k != optional}).encode("utf-8")
                 optional = None
+                earlier = f" (after a retry without an option it refused: {detail})"
                 time_left = deadline - time.monotonic()
                 continue
             cause, error = e, f"{url} returned HTTP {e.code}: {detail}"
@@ -89,9 +90,11 @@ def post_json(url: str, body: dict, headers: dict, timeout: float = 120, optiona
             reason = getattr(e, "reason", e)
             cause, error = e, f"Could not reach {url}: {reason}"
             retry, retry_after = _dropped(reason), 0
-        except ValueError:
-            # http.client's own message shows the header, which is the key.
-            raise ProviderError("The API key has a line break or another character that can't be sent in it") from None
+        except ValueError as e:
+            if any(not value.isprintable() or not _fits_in_header(value) for value in headers.values()):
+                # http.client's own message shows the header, which is the key.
+                raise ProviderError("The API key has a line break or another character that can't be sent in it") from None
+            raise ProviderError(f"Could not reach {url}: {e}") from None  # e.g. a host name with ".." in it
 
         wait = max(FIRST_WAIT_SECONDS * 2 ** (attempt - 1), retry_after)
         time_left = deadline - time.monotonic() - wait
@@ -108,6 +111,14 @@ def post_json(url: str, body: dict, headers: dict, timeout: float = 120, optiona
         return json.loads(raw.decode("utf-8"))
     except (json.JSONDecodeError, UnicodeDecodeError) as e:
         raise ProviderError(f"{url} returned a response that isn't JSON: {raw[:300]!r}") from e
+
+
+def _fits_in_header(value: str) -> bool:
+    try:
+        value.encode("latin-1")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def _error_body(e: urllib.error.HTTPError) -> str:
