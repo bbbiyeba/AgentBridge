@@ -502,8 +502,8 @@ older than 0.5, the request is sent again without it. A reply that still
 arrives with the JSON inside a code block or some prose is parsed the same way
 as before.
 
-An enforced reply has every key every time, because that's all the strict modes
-allow: both `content` and `edits`, with `null` or `[]` for the unused one, and
+An enforced reply has every key every time, because OpenAI's strict mode
+requires that: both `content` and `edits`, with `null` or `[]` for the unused one, and
 `"unique": true` on each edit. That flag changes nothing. It's there because
 Anthropic's documentation warns that a list can stop after one item if the
 items end in long text.
@@ -544,9 +544,10 @@ of the Python app at all, just living in the same repo for convenience.
 ## Notes and limitations
 
 - Turns are applied one at a time, also when several workers, or the web UI
-  and the CLI, share a workspace. But turns that run at the same time all start
-  from the files as they were then, so one that sends a file's full `content`
-  replaces what another just wrote to it.
+  and the CLI, share a workspace. (On Windows that only holds within one
+  process, so don't run the web UI and the CLI there at the same time.) Turns
+  that run at the same time all start from the files as they were then, so one
+  that sends a file's full `content` replaces what another just wrote to it.
 - A reply that isn't valid JSON, or has a file entry that can't be applied as
   written (an edit whose `find` text doesn't match exactly once, for example),
   makes the turn fail with an error instead of silently guessing.

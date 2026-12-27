@@ -15,6 +15,8 @@ import itertools
 import json
 import os
 import re
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -24,7 +26,7 @@ import urllib.error
 from pathlib import Path
 from unittest import mock
 
-from agentbridge import auth, config, keystore, providers, worker
+from agentbridge import auth, config, keystore, mailboard, providers, worker
 from agentbridge.config import AgentConfig, Config, Settings
 from agentbridge.mailboard import Mailboard
 from agentbridge.orchestrator import (
@@ -307,6 +309,38 @@ class EditTests(TmpDirCase):
         self.assertEqual((self.ws / "b.txt").read_text(), "".join(lines).upper())
         self.assertEqual(len(self.mb.entries()), 12)
 
+    @unittest.skipIf(mailboard.fcntl is None, "needs a lock between processes")
+    def test_edits_from_separate_processes_all_land(self):
+        (self.ws / "b.txt").write_text("".join(f"line {n}-{i}.\n" for n in range(3) for i in range(15)))
+        script = """if True:
+            import sys
+            from pathlib import Path
+            from agentbridge.config import AgentConfig, Config, Settings
+            from agentbridge.mailboard import Mailboard
+            from agentbridge.orchestrator import Orchestrator
+            ws, ledger, n = sys.argv[1:]
+            config = Config([AgentConfig("a", "ollama", "m", "r")], Settings(Path(ws), Path(ledger), 6, 20, False))
+            orch = Orchestrator(config, Mailboard(ledger))
+            print("ready", flush=True)
+            sys.stdin.readline()
+            for i in range(15):
+                find = f"line {n}-{i}."
+                orch.apply_turn("a", "m", [{"path": "b.txt", "edits": [{"find": find, "replace": find.upper()}]}], None)
+        """
+        workers = [subprocess.Popen([sys.executable, "-c", script, self.ws, self.mb.path, str(n)], text=True,
+                                    cwd=Path(__file__).resolve().parent.parent, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                   for n in range(3)]
+        for w in workers:
+            self.assertEqual(w.stdout.readline(), "ready\n")
+        for w in workers:
+            w.stdin.write("go\n")
+            w.stdin.flush()
+        for w in workers:
+            w.communicate(timeout=30)
+            self.assertEqual(w.returncode, 0)
+        self.assertEqual((self.ws / "b.txt").read_text().count("LINE"), 45)
+        self.assertEqual(len(self.mb.entries()), 45)
+
     def test_write_that_fails_halfway_is_recorded_and_frees_the_ledger(self):
         real = Path.write_text
 
@@ -319,7 +353,11 @@ class EditTests(TmpDirCase):
         with mock.patch.object(Path, "write_text", disk_full), self.assertRaises(OSError):
             self.orch.apply_turn("architect", "half", files, None)
         self.assertEqual([f["path"] for f in self.mb.entries()[0]["files"]], ["a.txt"])
-        self.orch.apply_turn("architect", "again", files, None)
+        # In a thread, so that a lock that's still held fails the test instead of hanging it.
+        again = threading.Thread(target=self.orch.apply_turn, args=("architect", "again", files, None), daemon=True)
+        again.start()
+        again.join(5)
+        self.assertFalse(again.is_alive())
         self.assertEqual([len(e["files"]) for e in self.mb.entries()], [1, 2])
 
     def test_unusable_path_is_named_and_stops_the_turn(self):
@@ -506,6 +544,11 @@ class ResponseSchemaTests(unittest.TestCase):
             self.assertEqual(obj["type"], "object")
             self.assertEqual(obj["required"], list(obj["properties"]))
             self.assertIs(obj["additionalProperties"], False)
+
+    def test_contract_tells_agents_when_to_use_edits(self):
+        for rule in ('Prefer "edits" for a file that already exists', 'Use "content" for a\nnew file', "appears exactly once",
+                     "The line breaks next to the <file> and </file> tags aren't part of the file"):
+            self.assertIn(rule, RESPONSE_CONTRACT)
 
     def test_contract_and_schema_ask_for_the_same_keys(self):
         # Anthropic's docs name a difference between the two as a reason for
