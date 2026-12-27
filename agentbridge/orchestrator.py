@@ -159,6 +159,14 @@ def read_files(
     return shown, omitted
 
 
+def _changed_paths(entry) -> list[str]:
+    """Forgiving, because it's used on the whole ledger: an odd entry from
+    long ago, edited by hand perhaps, mustn't make every turn fail."""
+    files = entry.get("files") if isinstance(entry, dict) else None
+    paths = [f.get("path") for f in files if isinstance(f, dict)] if isinstance(files, list) else []
+    return [path for path in paths if isinstance(path, str)]
+
+
 def build_ledger_context(entries: list[dict]) -> str:
     if not entries:
         return "(no turns yet)"
@@ -345,7 +353,7 @@ class Orchestrator:
         # to the first difference. That includes the files that haven't
         # changed lately, longest unchanged first: a file that stops being
         # recent is then added behind them, not in the middle.
-        last_change = {f["path"]: i for i, e in enumerate(entries, 1) for f in e.get("files", []) if "path" in f}
+        last_change = {path: i for i, e in enumerate(entries, 1) for path in _changed_paths(e)}
         settled = sorted(shown.keys() - set(recently_changed), key=lambda rel: (last_change.get(rel, 0), rel))
         files = {rel: f'<file path="{rel}">\n{text}\n</file>\n\n' for rel, text in shown.items()}
         stable = [f"TASK:\n{task or '(no task set)'}\n\nCONTENTS OF FILES NOT CHANGED RECENTLY:\n"]
