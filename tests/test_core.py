@@ -1487,7 +1487,7 @@ class RetryTests(unittest.TestCase):
 
 
 class WorkerTests(unittest.TestCase):
-    def watch_waits(self, outcomes, poll_interval=5):
+    def watch_waits(self, outcomes, poll_interval=5, lowest=False):
         """How long watch() waits after each turn that isn't applied."""
         waits = []
 
@@ -1498,7 +1498,7 @@ class WorkerTests(unittest.TestCase):
 
         with mock.patch.object(worker, "whose_turn", return_value="architect"), \
              mock.patch.object(worker, "run_one_turn", side_effect=outcomes), \
-             mock.patch.object(worker.random, "uniform", side_effect=lambda low, high: high) as uniform, \
+             mock.patch.object(worker.random, "uniform", side_effect=lambda low, high: low if lowest else high) as uniform, \
              mock.patch.object(worker.time, "sleep", sleep), self.assertRaises(KeyboardInterrupt), \
              contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             worker.watch("http://h", "architect", poll_interval)
@@ -1513,7 +1513,11 @@ class WorkerTests(unittest.TestCase):
         # Only a turn that's applied ends the streak; other failures wait as before.
         self.assertEqual(self.watch_waits([rejected, rejected, failed, rejected, applied, rejected, failed]), [10, 20, 5, 40, 10, 5])
         # Never less than the interval that was asked for.
-        self.assertEqual(self.watch_waits([rejected, rejected, failed], 300), [300, 300, 300])
+        for lowest in (False, True):
+            self.assertEqual(self.watch_waits([rejected, rejected, failed], 300, lowest), [300, 300, 300])
+        self.assertEqual(self.watch_waits([rejected, rejected], lowest=True), [8, 16])
+        # Without an interval, there's still a wait after a rejection.
+        self.assertEqual(self.watch_waits([rejected, rejected, failed], 0), [2, 4, 0])
 
     def test_rejection_is_shown_as_the_server_words_it(self):
         error = http_error(409, b'{"ok": false, "error": "The workspace changed. Run the turn again."}')

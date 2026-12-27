@@ -165,7 +165,8 @@ def watch(server: str, agent_name: str, poll_interval: float) -> None:
     print(f"Watching {server} — will act as '{agent_name}' whenever it's that agent's turn.")
     print("(Your provider API key is read from this machine's environment and never leaves it.) Ctrl+C to stop.\n")
 
-    rejected_wait = poll_interval
+    first_wait = max(poll_interval, 1.0)  # doubling 0 would never wait
+    rejected_wait = first_wait
     while True:
         try:
             is_my_turn = whose_turn(server) == agent_name
@@ -178,7 +179,7 @@ def watch(server: str, agent_name: str, poll_interval: float) -> None:
 
         try:
             entry = run_one_turn(server, agent_name)
-            rejected_wait = poll_interval
+            rejected_wait = first_wait
             print(f"[{entry['id']}] ran turn: {entry['message']}")
             for f in entry["files"]:
                 print(f"    {f['action']}: {f['path']}")
@@ -191,6 +192,6 @@ def watch(server: str, agent_name: str, poll_interval: float) -> None:
             # anyway. Wait twice as long after each one of these, and a little
             # less at random, so that two workers don't stay in step.
             rejected_wait = min(rejected_wait * 2, max(MAX_REJECTED_WAIT, poll_interval))
-            wait = rejected_wait * random.uniform(0.8, 1)
+            wait = max(poll_interval, rejected_wait * random.uniform(0.8, 1))
             print(f"  waiting {wait:.0f}s before trying again", file=sys.stderr)
             time.sleep(wait)
