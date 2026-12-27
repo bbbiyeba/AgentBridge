@@ -1,5 +1,5 @@
 // The sample session an empty dashboard plays, so that a first visit shows
-// what a run looks like. Nothing in it comes from a server or a model.
+// what a run looks like. "Watch the sample" shows it at any other time. Nothing in it comes from a server or a model.
 // Everything on screen is worked out from one number, the time since the
 // start, so pausing, restarting and looping can't get out of step.
 const demo = (() => {
@@ -160,9 +160,16 @@ const demo = (() => {
     if (playing && time >= end) time = 0;
     update();
   });
-  restartButton.addEventListener("click", () => { time = 0; playing = true; update(); });
+  function restart() {
+    time = 0;
+    playing = true;
+    update();
+  }
+  restartButton.addEventListener("click", restart);
 
   return {
+    restart,
+    isShown: () => shown,
     show(wanted) {
       if (wanted === shown) return;
       shown = wanted;
