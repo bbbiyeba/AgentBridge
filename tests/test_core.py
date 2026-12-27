@@ -374,6 +374,16 @@ class EditTests(TmpDirCase):
             expected = "".join(difflib.unified_diff(old, new, fromfile="a/f", tofile="b/f"))
             self.assertEqual(diff_for("".join(old), "".join(new), "f"), expected)
 
+    def test_diff_keeps_the_unchanged_lines_that_patch_tools_need(self):
+        # Three on either side, unless the file ends first.
+        diff = diff_for("\n" * 5, "\na\na\n" + "\n" * 4, "f")
+        self.assertEqual(diff, "--- a/f\n+++ b/f\n@@ -1,4 +1,6 @@\n \n+a\n+a\n \n \n \n")
+
+    def test_diff_of_many_functions_shows_only_what_changed(self):
+        old = [line for n in range(2000) for line in (f"def f{n}():\n", f"    return {n}\n", "\n", "\n")]
+        diff = diff_for("".join(old), "".join(["def first():\n"] + old[1:-1] + ["# end\n"]), "f")
+        self.assertEqual([line for line in diff.splitlines()[2:] if line[0] in "-+"], ["-def f0():", "+def first():", "-", "+# end"])
+
     def test_diff_of_a_huge_repetitive_file_is_quick(self):
         old = [f"{n % 150}\n" for n in range(100_000)]
         started = time.monotonic()
@@ -382,6 +392,19 @@ class EditTests(TmpDirCase):
         self.assertLess(time.monotonic() - started, 3)
         self.assertIn("\n@@ -1,100000 +1,100002 @@\n-0\n", diff)
         self.assertTrue(diff.endswith("\n+y\n"))
+        # Few equal lines, but in an order that takes difflib 20 seconds.
+        old = [f"{n % 8500}\n" for n in range(17_000)]
+        started = time.monotonic()
+        diff = diff_for("".join(old), "".join(sorted(old, key=int)), "f")
+        self.assertLess(time.monotonic() - started, 5)
+        # As many lines come out as went in, and the sums say which.
+        removed, added = (sum(int(line[1:]) for line in diff.splitlines()[2:] if line[0] == sign) for sign in "-+")
+        self.assertEqual(removed, added)
+
+    def test_ledger_without_entries_gets_them(self):
+        for ledger in ({}, {"entries": None}):
+            self.mb.path.write_text(json.dumps(ledger))
+            self.assertEqual(self.orch.apply_turn("architect", "m", [{"path": "a.txt", "content": "x"}], None)["id"], 1)
 
     def test_unusable_path_is_named_and_stops_the_turn(self):
         (self.ws / "loop").symlink_to("loop")
