@@ -102,9 +102,6 @@ class Mailboard:
     def entries(self) -> list[dict]:
         return self._read().get("entries", [])
 
-    def recent(self, n: int) -> list[dict]:
-        return self.entries()[-n:]
-
     def append(
         self,
         agent: str,

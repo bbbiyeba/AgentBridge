@@ -403,10 +403,11 @@ function renderDisplayed() {
     lastDisplayKey = key;
   }
 
-  replayBar.hidden = allEntries.length === 0;
+  // Not hidden in replay mode, or there'd be no way out if the ledger is reset.
+  replayBar.hidden = allEntries.length === 0 && !replaying;
   replaySlider.max = String(allEntries.length);
-  replaySlider.value = String(replaying ? replayIndex : allEntries.length);
-  replayLabel.textContent = replaying ? `Turn ${replayIndex} of ${allEntries.length}` : "";
+  replaySlider.value = String(shown.length);
+  replayLabel.textContent = replaying ? `Turn ${shown.length} of ${allEntries.length}` : "";
 }
 
 function setReplayIndex(n) {
@@ -445,9 +446,42 @@ replayPlay.addEventListener("click", () => {
 });
 
 // ---- polling ----
-async function refresh() {
+// One refresh at a time, since each adds to the entries the previous one left.
+let refreshing = Promise.resolve();
+let refreshesPending = 0;
+let request = new AbortController();
+
+function refresh() {
+  refreshesPending += 1;
+  refreshing = refreshing.then(refreshNow).then(() => { refreshesPending -= 1; });
+  return refreshing;
+}
+
+// Gives up eventually, so that one lost request can't stop all later ones.
+// The full state gets longer, since it holds the whole ledger.
+async function fetchState(query = "") {
+  const thisRequest = request = new AbortController();
+  const timer = setTimeout(() => thisRequest.abort(), query ? 15000 : 60000);
   try {
-    const state = await api("/api/state");
+    return await api(`/api/state${query}`, { signal: thisRequest.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function refreshNow() {
+  try {
+    // Only the entries after the last one here. If the server's entry with
+    // that id isn't the same one, or the numbers don't add up, its ledger was
+    // reset or edited (or, on Vercel, this is another instance with its own),
+    // so start again from the full state. Also do that if the last entry
+    // can't be asked about, because it was written by hand without an id.
+    const last = allEntries[allEntries.length - 1];
+    const askSince = Boolean(last) && Number.isInteger(last.id) && Boolean(last.timestamp);
+    let state = await fetchState(askSince ? `?since=${last.id}` : "");
+    const sameLedger = askSince && state.ok && state.since_timestamp === last.timestamp
+      && state.entry_count === allEntries.length + state.entries.length;
+    if (state.ok && askSince && !sameLedger) state = await fetchState();
     if (!state.ok) throw new Error(state.error);
     if (pollFailed) {
       pollFailed = false;
@@ -458,10 +492,13 @@ async function refresh() {
 
     renderTask(state.task);
     document.getElementById("file-tree").textContent = state.file_tree || "(workspace is an empty canvas, or just empty)";
-    allEntries = state.entries || [];
+    const entries = sameLedger ? allEntries.concat(state.entries) : state.entries || [];
+    // Redraw if they're other entries, even if there are just as many.
+    if (!sameLedger && JSON.stringify(entries) !== JSON.stringify(allEntries)) lastDisplayKey = null;
+    allEntries = entries;
     turnBadge.textContent = `${allEntries.length} turn${allEntries.length === 1 ? "" : "s"}`;
     renderDisplayed();
-    await refreshAuthUI(state);
+    refreshAuthUI(state); // not awaited: it may load saved keys, and polling goes on meanwhile
   } catch (e) {
     if (!turnInFlight) {
       pollFailed = true;
@@ -491,6 +528,7 @@ document.querySelectorAll(".pick").forEach((btn) => {
       } else {
         turnStatus.textContent = `Turn #${data.entry.id} done — ${data.entry.agent} wrapped up.`;
         turnStatus.className = "composer-status ok";
+        request.abort(); // it may be stuck, or from before this turn
         await refresh();
       }
     } catch (e) {
@@ -504,4 +542,4 @@ document.querySelectorAll(".pick").forEach((btn) => {
 });
 
 refresh();
-setInterval(refresh, 2000);
+setInterval(() => { if (!refreshesPending) refresh(); }, 2000);
