@@ -8,6 +8,7 @@ external service, and provider calls are mocked at agentbridge.orchestrator.chat
 """
 
 import base64
+import contextlib
 import difflib
 import functools
 import http.client
@@ -33,6 +34,7 @@ from pathlib import Path
 from unittest import mock
 
 from agentbridge import auth, config, keystore, mailboard, orchestrator, providers, worker
+from agentbridge.__main__ import cmd_run
 from agentbridge.config import AgentConfig, Config, Settings
 from agentbridge.mailboard import Mailboard, ledger_version
 from agentbridge.orchestrator import (
@@ -436,6 +438,15 @@ class StaleTurnTests(TmpDirCase):
         with self.interrupted_chat("other"):  # which leaves nobody queued
             results = self.orch.run(max_turns=2)
         self.assertEqual([e["agent"] for e in results], ["reviewer"])
+
+    def test_command_line_says_that_a_turn_is_run_again(self):
+        self.mb.set_task("t")
+        args = types.SimpleNamespace(config=None, task=None, turns=2, agent="architect")
+        with self.interrupted_chat("other"), mock.patch("agentbridge.__main__.load_config", return_value=self.config), \
+             contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            cmd_run(args)
+        self.assertEqual(err.getvalue(), "The workspace changed while architect was working, so this turn wasn't applied. Running it again.\n")
+        self.assertEqual(out.getvalue(), "[2] architect: mine\n")
 
     def test_run_that_ends_on_a_rejected_turn_says_so(self):
         with self.interrupted_chat("other 1", "other 2"), self.assertRaises(StaleTurnError):
