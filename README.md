@@ -557,8 +557,8 @@ of the Python app at all, just living in the same repo for convenience.
 - A reply that isn't valid JSON, or has a file entry that can't be applied as
   written (an edit whose `find` text doesn't match exactly once, for example),
   makes the turn fail with an error instead of silently guessing.
-- Prompt caching saves money when Claude's turns are less than five minutes
-  apart. With longer gaps it costs slightly more than no caching (up to 25%
+- Prompt caching saves money when turns of the same Claude agent are less than
+  five minutes apart. With longer gaps it costs slightly more than no caching (up to 25%
   on the unchanging part of the prompt), because the stored copy expires
   before it's used again.
 - No sandboxing of file writes beyond staying inside `workspace/`. Don't

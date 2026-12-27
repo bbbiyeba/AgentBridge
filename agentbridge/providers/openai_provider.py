@@ -30,7 +30,7 @@ def chat(
             "json_schema": {"name": "agent_turn", "schema": schema, "strict": True},
         }
     headers = {"Authorization": f"Bearer {api_key}"}
-    data = post_json(API_URL, body, headers, timeout=provider_timeout(120))
+    data = post_json(API_URL, body, headers, timeout=provider_timeout(120), optional=SCHEMA_OPTION)
     try:
         choice = data["choices"][0]
         content = choice["message"].get("content")
