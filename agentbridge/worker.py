@@ -98,6 +98,7 @@ def run_one_turn(server: str, agent_name: str) -> dict:
             prepared["system"],
             [{"role": "user", "content": prepared["user_prompt"]}],
             credential=credential,
+            schema=prepared.get("schema"),  # none from an older server
         )
     except ProviderError as e:
         raise WorkerError(str(e)) from e

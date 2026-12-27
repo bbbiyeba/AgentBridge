@@ -1,8 +1,11 @@
 """The turn loop: pick an agent, give it context, apply its writes, log it, repeat."""
 
+import bisect
 import difflib
 import json
 import re
+import stat
+import time
 from pathlib import Path
 
 from .config import Config
@@ -12,6 +15,12 @@ from .providers import chat
 # Non-greedy and tried block by block: a reply can contain several fenced
 # blocks, or file contents that themselves contain ``` fences.
 FENCE_RE = re.compile(r"```(?:json)?[ \t]*\n?(.*?)```", re.DOTALL)
+NEWLINE_RE = re.compile(r"\r\n|\r|\n")
+# Other turns wait while diffs are made. How long that may take for all of a
+# turn's files, and how many pairs of equal lines a file may have: a search for
+# a match looks at all of them, and can't be stopped halfway.
+MAX_DIFF_SECONDS = 1.0
+MAX_DIFF_PAIRS = 10_000_000
 
 # Providers that use a secret API key (as opposed to ollama's plain host URL).
 # When settings.require_client_keys is on, turns for these providers must
@@ -23,15 +32,74 @@ RESPONSE_CONTRACT = """
 Respond with a single JSON object and nothing else (no prose outside it), matching:
 {
   "message": "<a short summary of what you did and why, for the ledger>",
-  "files": [{"path": "<relative path from the workspace root>", "content": "<full new file content>"}],
+  "files": [
+    {"path": "<existing file, relative to the workspace root>", "edits": [{"find": "<exact text from the file>", "replace": "<new text>"}]},
+    {"path": "<new file, relative to the workspace root>", "content": "<full file content>"}
+  ],
   "handoff": "<name of the next agent that should act, or null to end the run>"
 }
-Always include the FULL new content of any file you create or modify, not a diff or a snippet.
-Base edits on the file contents shown in the prompt. Don't rewrite a file whose contents
+Prefer "edits" for a file that already exists, so you only send what changes. Use "content" for a
+new file, or to replace most of an existing one: it must be the FULL content, not a diff or a snippet.
+Give each file one entry, with "edits" or "content" but not both (null or [] for the unused one).
+Copy each "find" exactly from the file contents shown in the prompt, indentation included, with enough
+surrounding text that it appears exactly once in that file; you can add "unique": true to an edit to
+confirm that you checked. The line breaks next to the <file> and </file> tags aren't part of the file.
+Every "find" is looked up in the file as shown, not in the result of your other edits, and edits must
+not overlap. An empty "replace" deletes the text. If any "find" is missing from the file or appears
+more than once, the whole turn is rejected.
+Base your changes on the file contents shown in the prompt. Don't touch a file whose contents
 weren't shown (marked "not shown") unless you mean to replace it entirely.
 Use forward slashes in paths and never write outside the workspace root.
 If you have nothing to change, return an empty "files" list.
 """
+
+# The same contract as a JSON schema, which each provider is asked to enforce
+# (see providers/). It sticks to what every provider's strict mode accepts:
+# every property required, no extra properties, and null (or an empty list)
+# where the contract lets an agent leave something out.
+RESPONSE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "message": {"type": "string"},
+        "files": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "content": {"type": ["string", "null"]},
+                    "edits": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "find": {"type": "string"},
+                                "replace": {"type": "string"},
+                                # Not read by apply_edits, which checks for
+                                # itself. Anthropic documents that a list whose
+                                # items end in long free text can stop after its
+                                # first item, which here would silently drop
+                                # edits; a short required property at the end is
+                                # the documented fix.
+                                "unique": {
+                                    "type": "boolean",
+                                    "description": "whether 'find' appears exactly once in the file, as it must",
+                                },
+                            },
+                            "required": ["find", "replace", "unique"],
+                            "additionalProperties": False,
+                        },
+                    },
+                },
+                "required": ["path", "content", "edits"],
+                "additionalProperties": False,
+            },
+        },
+        "handoff": {"type": ["string", "null"]},
+    },
+    "required": ["message", "files", "handoff"],
+    "additionalProperties": False,
+}
 
 
 # Directories that are tooling noise, not project files. Everything else is
@@ -158,11 +226,104 @@ def parse_response(text) -> dict:
     return {"message": data["message"], "files": files, "handoff": handoff or None}
 
 
-def diff_for(old: str | None, new: str, path: str) -> str:
-    old_lines = (old or "").splitlines(keepends=True)
-    new_lines = new.splitlines(keepends=True)
-    diff = difflib.unified_diff(old_lines, new_lines, fromfile=f"a/{path}", tofile=f"b/{path}")
-    return "".join(diff)
+def _preview(text: str, limit: int = 80) -> str:
+    return repr(text if len(text) <= limit else text[:limit] + "...")
+
+
+def apply_edits(text: str, edits, path: str) -> str:
+    """`text` with every {"find", "replace"} applied. Each find has to match
+    exactly once in `text` itself, not in the result of an earlier edit, so
+    an agent's edits are checked against the file it was shown. Anything
+    else raises ValueError. Text outside the edits is left exactly as it is."""
+    if not isinstance(edits, list):
+        raise ValueError(f"{path}: 'edits' must be a list of objects with 'find' and 'replace'")
+    # Agents are shown every file with plain \n, whatever it has on disk, so
+    # that's the text to search. `crlf` is where in it one \n stands for \r\n.
+    shown = NEWLINE_RE.sub("\n", text)
+    crlf = [m.start() - n for n, m in enumerate(re.finditer("\r\n", text))]
+    # Inserted lines get the ending most of the file uses.
+    newline = max(("\n", "\r\n", "\r"), key=NEWLINE_RE.findall(text).count)
+    changes = []
+    for i, edit in enumerate(edits):
+        where = f"{path}: edits[{i}]"
+        if not isinstance(edit, dict):
+            raise ValueError(f"{where} must be an object with 'find' and 'replace'")
+        find, replace = edit.get("find"), edit.get("replace")
+        if not isinstance(find, str) or not find:
+            raise ValueError(f"{where} needs a non-empty string 'find'")
+        if not isinstance(replace, str):
+            raise ValueError(f"{where} needs a string 'replace'")
+        find = NEWLINE_RE.sub("\n", find)
+        start = shown.find(find)
+        if start < 0:
+            raise ValueError(f"{where}: 'find' text isn't in the file: {_preview(find)}")
+        # From one character on, not from the end of the match, so that
+        # overlapping matches ("aa" in "aaa") count as ambiguous too.
+        if shown.find(find, start + 1) >= 0:
+            raise ValueError(f"{where}: 'find' text appears more than once in the file: {_preview(find)}")
+        changes.append((start, start + len(find), i, NEWLINE_RE.sub(newline, replace)))
+
+    changes.sort()
+    for (_, end, a, _), (start, _, b, _) in zip(changes, changes[1:]):
+        if start < end:
+            raise ValueError(f"{path}: edits[{min(a, b)}] and edits[{max(a, b)}] change overlapping text")
+    parts, position = [], 0
+    for start, end, _, replacement in changes:
+        start, end = (at + bisect.bisect_left(crlf, at) for at in (start, end))
+        parts += [text[position:start], replacement]
+        position = end
+    return "".join(parts) + text[position:]
+
+
+class _QuickMatcher(difflib.SequenceMatcher):
+    """Only looks at the part between the first and the last change. difflib
+    can take many seconds for a huge file, so this stops looking for matches
+    when its time is up. What's left then counts as replaced, which makes a
+    longer diff but still a correct one."""
+
+    def __init__(self, a: list[str], b: list[str], deadline: float):
+        shorter = min(len(a), len(b))
+        self.before = next((i for i in range(shorter) if a[i] != b[i]), shorter)
+        shorter -= self.before
+        self.after = next((i for i in range(shorter) if a[-1 - i] != b[-1 - i]), shorter)
+        a, b = (lines[self.before : len(lines) - self.after] for lines in (a, b))
+        super().__init__(None, a, b)
+        too_much = sum(len(self.b2j.get(line, ())) for line in a) > MAX_DIFF_PAIRS
+        self.deadline = 0 if too_much else deadline
+
+    def find_longest_match(self, alo=0, ahi=None, blo=0, bhi=None):
+        if time.monotonic() >= self.deadline:
+            return difflib.Match(alo, blo, 0)
+        return super().find_longest_match(alo, ahi, blo, bhi)
+
+    def get_opcodes(self):
+        start, end_a, end_b = self.before, self.before + len(self.a), self.before + len(self.b)
+        codes = [("equal", 0, start, 0, start)]
+        codes += [(tag, a1 + start, a2 + start, b1 + start, b2 + start) for tag, a1, a2, b1, b2 in super().get_opcodes()]
+        codes.append(("equal", end_a, end_a + self.after, end_b, end_b + self.after))
+        return [code for code in codes if code[1] < code[2] or code[3] < code[4]]  # without the empty ones
+
+
+def diff_for(old: str | None, new: str, path: str, deadline: float | None = None) -> str:
+    """Like difflib.unified_diff, but it takes no longer than about
+    MAX_DIFF_SECONDS, or until `deadline` (on the time.monotonic() clock)."""
+    if deadline is None:
+        deadline = time.monotonic() + MAX_DIFF_SECONDS
+    a, b = (old or "").splitlines(keepends=True), new.splitlines(keepends=True)
+
+    def line_range(start: int, end: int) -> str:
+        # One line is just its number; no lines are named after the line before.
+        return str(end) if end - start == 1 else f"{start + (end > start)},{end - start}"
+
+    diff = []
+    for group in _QuickMatcher(a, b, deadline).get_grouped_opcodes(3):
+        diff.append(f"@@ -{line_range(group[0][1], group[-1][2])} +{line_range(group[0][3], group[-1][4])} @@\n")
+        for tag, a1, a2, b1, b2 in group:
+            if tag == "equal":
+                diff += [" " + line for line in a[a1:a2]]
+            else:
+                diff += ["-" + line for line in a[a1:a2]] + ["+" + line for line in b[b1:b2]]
+    return "".join([f"--- a/{path}\n", f"+++ b/{path}\n", *diff]) if diff else ""
 
 
 class Orchestrator:
@@ -182,8 +343,22 @@ class Orchestrator:
 
     def _resolve_in_workspace(self, rel_path: str) -> Path:
         root = self.workspace.resolve()
-        target = (self.workspace / rel_path.lstrip("/")).resolve()
-        if target != root and root not in target.parents:
+        try:
+            target = (self.workspace / rel_path.lstrip("/")).resolve()
+            inside = target == root or root in target.parents
+            if inside:
+                mode = target.stat().st_mode
+                if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+                    # Reading a named pipe, say, would wait forever.
+                    raise OSError(None, "not a regular file")
+        except (FileNotFoundError, NotADirectoryError):
+            pass  # doesn't exist yet
+        except (OSError, ValueError, RuntimeError) as e:
+            # A name that's too long, a NUL, half a surrogate pair, or a loop
+            # of symlinks (a RuntimeError before Python 3.13).
+            reason = getattr(e, "strerror", None) or "invalid name"
+            raise ValueError(f"{rel_path!r} can't be used as a path: {reason}") from None
+        if not inside:
             raise ValueError(f"Path escapes the workspace root: {rel_path}")
         return target
 
@@ -219,6 +394,9 @@ class Orchestrator:
             "agent": {"name": agent.name, "provider": agent.provider, "model": agent.model},
             "system": system,
             "user_prompt": user_prompt,
+            # Sent along so that a worker never has its provider enforce a
+            # format that this server, perhaps another version, can't apply.
+            "schema": RESPONSE_SCHEMA,
         }
 
     def apply_turn(
@@ -234,7 +412,6 @@ class Orchestrator:
         agent = self.config.get_agent(agent_name)
         if not isinstance(message, str):
             raise ValueError("'message' must be a string")
-        writes = self._validate_files(files)
 
         # Models often get the case wrong ("Reviewer"); an unknown name is
         # dropped (and noted) rather than stored, since a stored bad name
@@ -244,38 +421,50 @@ class Orchestrator:
             message = f"{message}\n(handoff to {handoff!r} ignored: no agent by that name)"
         handoff = next_agent.name if next_agent else None
 
-        root = self.workspace.resolve()
-        applied = []
-        try:
-            for target, rel, content in writes:
-                old_content = target.read_text(encoding="utf-8", errors="replace") if target.exists() else None
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(content, encoding="utf-8")
-                applied.append(
-                    {
-                        "path": target.relative_to(root).as_posix(),
-                        "action": "modified" if old_content is not None else "created",
-                        "diff": diff_for(old_content, content, rel),
-                    }
-                )
-        finally:
-            # Even if a write fails partway (disk full), whatever did land on
-            # disk gets a ledger entry, so the workspace never changes
-            # without a record of it.
-            if applied or not writes:
-                entry = self.mailboard.append(
-                    agent=agent.name,
-                    provider=agent.provider,
-                    model=agent.model,
-                    message=message,
-                    files=applied,
-                    handoff=handoff,
-                )
+        # One turn at a time from here on: an edit is worked out from the file
+        # as it is, so another turn mustn't be halfway through writing it, or
+        # change it before this one does.
+        with self.mailboard.locked() as ledger:
+            root = self.workspace.resolve()
+            writes, applied = self._validate_files(files), []
+            deadline = time.monotonic() + MAX_DIFF_SECONDS
+            try:
+                for target, rel, content, newline in writes:
+                    old_content = target.read_text(encoding="utf-8", errors="replace") if target.exists() else None
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(content, encoding="utf-8", newline=newline)
+                    if newline is not None:
+                        # As read_text did with the old content, or every line of
+                        # an edited \r\n file would show up as changed.
+                        content = NEWLINE_RE.sub("\n", content)
+                    applied.append(
+                        {
+                            "path": target.relative_to(root).as_posix(),
+                            "action": "modified" if old_content is not None else "created",
+                            "diff": diff_for(old_content, content, rel, deadline),
+                        }
+                    )
+            finally:
+                # Even if a write fails partway (disk full), whatever did land on
+                # disk gets a ledger entry, so the workspace never changes
+                # without a record of it.
+                if applied or not writes:
+                    entry = self.mailboard.append(
+                        agent=agent.name,
+                        provider=agent.provider,
+                        model=agent.model,
+                        message=message,
+                        files=applied,
+                        handoff=handoff,
+                        ledger=ledger,
+                    )
         return entry
 
-    def _validate_files(self, files) -> list[tuple[Path, str, str]]:
-        """Checks every file entry before anything is written, so a bad
-        entry halfway through can't leave a half-applied turn behind."""
+    def _validate_files(self, files) -> list[tuple[Path, str, str, str | None]]:
+        """Checks every file entry, and works out what each file will hold,
+        before anything is written, so a bad entry halfway through can't
+        leave a half-applied turn behind. Returns (target, path as given,
+        new text, `newline` argument for write_text)."""
         if files is None:
             return []
         if not isinstance(files, list):
@@ -284,28 +473,59 @@ class Orchestrator:
         writes, seen = [], set()
         for i, f in enumerate(files):
             if not isinstance(f, dict):
-                raise ValueError(f"files[{i}] must be an object with 'path' and 'content'")
-            rel, content = f.get("path"), f.get("content")
+                raise ValueError(f"files[{i}] must be an object with 'path' and either 'content' or 'edits'")
+            rel, content, edits = f.get("path"), f.get("content"), f.get("edits")
             if not isinstance(rel, str) or not rel.strip("/ ."):
                 raise ValueError(f"files[{i}] needs a non-empty 'path'")
-            if not isinstance(content, str):
-                raise ValueError(f"files[{i}] ({rel}) needs string 'content'")
+            # RESPONSE_SCHEMA makes agents send both keys, so an empty one
+            # (null, "" or []) next to a filled one means "not used".
+            if content and edits:
+                raise ValueError(f"files[{i}] ({rel}) has both 'content' and 'edits'; it needs one or the other")
+            if not edits and not isinstance(content, str):
+                raise ValueError(f"files[{i}] ({rel}) needs string 'content' or a non-empty list of 'edits'")
             target = self._resolve_in_workspace(rel)
             if target == root or target.is_dir():
                 raise ValueError(f"{rel} is a directory, not a file")
             if target in seen:
                 raise ValueError(f"{rel} appears more than once in this turn")
+            if not content and not edits and "edits" in f and target.is_file() and target.stat().st_size:
+                # An enforced reply always has both keys, so an agent may well
+                # mean "no change" by this.
+                raise ValueError(f"files[{i}] ({rel}) has empty 'content' and no 'edits', which would erase the file")
             for parent in target.parents:
                 if parent == root:
                     break
-                if parent.is_file() or parent in seen:
+                if parent in seen or (parent.exists() and not parent.is_dir()):
                     raise ValueError(f"{rel} would need {parent.relative_to(root).as_posix()} to be a directory, but it's a file")
             seen.add(target)
-            writes.append((target, rel, content))
-        for target, rel, _ in writes:
-            if any(target in other.parents for other, _, _ in writes):
+            newline = None  # full content: the platform's line endings, as ever
+            if edits:
+                content = self._edited_text(target, rel, edits)
+                newline = ""  # an edited file keeps the line endings it has
+            try:
+                content.encode("utf-8")
+            except UnicodeEncodeError:
+                # Half of a surrogate pair, from a broken \uXXXX escape.
+                # write_text would empty the file before failing on it.
+                raise ValueError(f"{rel} would contain characters that can't be saved as UTF-8") from None
+            writes.append((target, rel, content, newline))
+        for target, rel, *_ in writes:
+            if any(target in other.parents for other, *_ in writes):
                 raise ValueError(f"{rel} is used as both a file and a directory in this turn")
         return writes
+
+    @staticmethod
+    def _edited_text(target: Path, rel: str, edits) -> str:
+        if not target.is_file():
+            raise ValueError(f"{rel} doesn't exist, so it can't be edited; a new file needs its full 'content'")
+        try:
+            # Not read_text, which would lose the file's own line endings.
+            text = target.read_bytes().decode("utf-8")
+        except UnicodeDecodeError:
+            raise ValueError(f"{rel} is a binary file, so it can't be edited as text") from None
+        except OSError as e:
+            raise ValueError(f"{rel} can't be read, so it can't be edited: {e.strerror or e}") from None
+        return apply_edits(text, edits, rel)
 
     def take_turn(self, agent_name: str | None = None, credentials: dict[str, str] | None = None) -> dict:
         credentials = credentials or {}
@@ -329,12 +549,14 @@ class Orchestrator:
             prepared["system"],
             [{"role": "user", "content": prepared["user_prompt"]}],
             credential=credential,
+            schema=prepared["schema"],
         )
         parsed = parse_response(raw)
 
         return self.apply_turn(agent["name"], parsed["message"], parsed["files"], parsed.get("handoff"))
 
-    def run(self, max_turns: int | None = None, start_agent: str | None = None) -> list[dict]:
+    def run(self, max_turns: int | None = None, start_agent: str | None = None, on_turn=None) -> list[dict]:
+        """`on_turn` is called with each turn's ledger entry as it finishes."""
         if max_turns is None:
             max_turns = self.config.settings.max_turns
         results = []
@@ -342,6 +564,8 @@ class Orchestrator:
         for _ in range(max_turns):
             entry = self.take_turn(next_agent)
             results.append(entry)
+            if on_turn:
+                on_turn(entry)
             next_agent = entry.get("handoff")
             if not next_agent:
                 break
