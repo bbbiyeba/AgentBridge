@@ -9,9 +9,10 @@ Each reads what the others did, so you don't copy and paste between chat windows
 [Quick start](#quick-start) ·
 [Docs](#documentation)
 
-![The dashboard: a task, then the turns of three agents on three different models, each with a message, a diff and a handoff](docs/images/dashboard.png)
+[![Three agents side by side take turns on a to-do app: the architect writes it, the reviewer fixes a crash, and the tester adds a test](docs/images/demo.gif)](https://agent-bridge-one.vercel.app/app)
 
-<sub>The dashboard with a sample session.</sub>
+<sub>A made-up sample session. To play it yourself, open the
+[live dashboard](https://agent-bridge-one.vercel.app/app) and click **Watch the sample**.</sub>
 
 ## What it does
 
@@ -48,6 +49,10 @@ flowchart LR
 The agents share two things: the code in `workspace/`, and a ledger in
 `mailboard.json` that records who did what and whose turn is next. More in
 [How a turn works](docs/how-it-works.md).
+
+The dashboard shows the ledger as a timeline:
+
+![The dashboard: a task, then the turns of three agents on three different models, each with a message, a diff and a handoff](docs/images/dashboard.png)
 
 ## Quick start
 
