@@ -7,7 +7,7 @@ import json
 import os
 import re
 import stat
-from collections import Counter
+import time
 from pathlib import Path
 
 from .config import Config
@@ -18,8 +18,10 @@ from .providers import chat
 # blocks, or file contents that themselves contain ``` fences.
 FENCE_RE = re.compile(r"```(?:json)?[ \t]*\n?(.*?)```", re.DOTALL)
 NEWLINE_RE = re.compile(r"\r\n|\r|\n")
-# How many pairs of equal lines a diff may have to look at.
-MAX_DIFF_WORK = 2_000_000
+# Other turns wait while a diff is made. How long that may take, and how many
+# pairs of equal lines a single search for a match may look at.
+MAX_DIFF_SECONDS = 1.0
+MAX_DIFF_PAIRS = 2_000_000
 
 # Providers that use a secret API key (as opposed to ollama's plain host URL).
 # When settings.require_client_keys is on, turns for these providers must
@@ -277,33 +279,52 @@ def apply_edits(text: str, edits, path: str) -> str:
     return "".join(parts) + text[position:]
 
 
-def diff_for(old: str | None, new: str, path: str) -> str:
-    """A unified diff. Other turns wait while it's made, and difflib can take
-    many seconds for a huge file with repetitive lines. So difflib only sees
-    the part that changed, and if even that is too much, the diff shows that
-    whole part as replaced."""
-    a, b = (old or "").splitlines(keepends=True), new.splitlines(keepends=True)
-    shorter = min(len(a), len(b))
-    before = next((i for i in range(shorter) if a[i] != b[i]), shorter)
-    after = next((i for i in range(shorter - before) if a[-1 - i] != b[-1 - i]), shorter - before)
-    # Keep the three unchanged lines that a diff shows on either side.
-    skipped, before = max(before - 3, 0), min(before, 3)
-    a, b = (lines[skipped : len(lines) - max(after - 3, 0)] for lines in (a, b))
-    after = min(after, 3)
+class _QuickMatcher(difflib.SequenceMatcher):
+    """Only looks at the part between the first and the last change. difflib
+    can take many seconds for a huge file, so this stops looking for matches
+    when its time is up. What's left then counts as replaced, which makes a
+    longer diff but still a correct one."""
 
-    in_b = Counter(b)
-    if sum(in_b[line] for line in a) <= MAX_DIFF_WORK:
-        diff = difflib.unified_diff(a, b, fromfile=f"a/{path}", tofile=f"b/{path}")
-    else:
-        diff = [f"--- a/{path}\n", f"+++ b/{path}\n", f"@@ -1,{len(a)} +1,{len(b)} @@\n"]
-        for sign, lines in ((" ", a[:before]), ("-", a[before : len(a) - after]),
-                            ("+", b[before : len(b) - after]), (" ", a[len(a) - after :])):
-            diff += [sign + line for line in lines]
-    # The line numbers in "@@ -1,7 +1,8 @@" count from the first line kept.
-    return "".join(
-        re.sub(r"(?<=[-+])\d+", lambda n: str(int(n[0]) + skipped), line) if line.startswith("@@") else line
-        for line in diff
-    )
+    def __init__(self, a: list[str], b: list[str]):
+        shorter = min(len(a), len(b))
+        self.before = next((i for i in range(shorter) if a[i] != b[i]), shorter)
+        shorter -= self.before
+        self.after = next((i for i in range(shorter) if a[-1 - i] != b[-1 - i]), shorter)
+        a, b = (lines[self.before : len(lines) - self.after] for lines in (a, b))
+        super().__init__(None, a, b)
+        too_much = sum(len(self.b2j.get(line, ())) for line in a) > MAX_DIFF_PAIRS
+        self.deadline = time.monotonic() + (0 if too_much else MAX_DIFF_SECONDS)
+
+    def find_longest_match(self, alo=0, ahi=None, blo=0, bhi=None):
+        if time.monotonic() >= self.deadline:
+            return difflib.Match(alo, blo, 0)
+        return super().find_longest_match(alo, ahi, blo, bhi)
+
+    def get_opcodes(self):
+        start, end_a, end_b = self.before, self.before + len(self.a), self.before + len(self.b)
+        codes = [("equal", 0, start, 0, start)]
+        codes += [(tag, a1 + start, a2 + start, b1 + start, b2 + start) for tag, a1, a2, b1, b2 in super().get_opcodes()]
+        codes.append(("equal", end_a, end_a + self.after, end_b, end_b + self.after))
+        return [code for code in codes if code[1] < code[2] or code[3] < code[4]]  # without the empty ones
+
+
+def diff_for(old: str | None, new: str, path: str) -> str:
+    """Like difflib.unified_diff, but it never takes much over a second."""
+    a, b = (old or "").splitlines(keepends=True), new.splitlines(keepends=True)
+
+    def line_range(start: int, end: int) -> str:
+        # One line is just its number; no lines are named after the line before.
+        return str(end) if end - start == 1 else f"{start + (end > start)},{end - start}"
+
+    diff = []
+    for group in _QuickMatcher(a, b).get_grouped_opcodes(3):
+        diff.append(f"@@ -{line_range(group[0][1], group[-1][2])} +{line_range(group[0][3], group[-1][4])} @@\n")
+        for tag, a1, a2, b1, b2 in group:
+            if tag == "equal":
+                diff += [" " + line for line in a[a1:a2]]
+            else:
+                diff += ["-" + line for line in a[a1:a2]] + ["+" + line for line in b[b1:b2]]
+    return "".join([f"--- a/{path}\n", f"+++ b/{path}\n", *diff]) if diff else ""
 
 
 class StaleTurnError(ValueError):
@@ -512,7 +533,7 @@ class Orchestrator:
             for parent in target.parents:
                 if parent == root:
                     break
-                if parent.is_file() or parent in seen:
+                if parent in seen or (parent.exists() and not parent.is_dir()):
                     raise ValueError(f"{rel} would need {parent.relative_to(root).as_posix()} to be a directory, but it's a file")
             seen.add(target)
             newline = None  # full content: the platform's line endings, as ever
