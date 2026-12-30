@@ -78,8 +78,9 @@ function DemoVideo() {
       />
       <figcaption className="flex items-baseline justify-between gap-6 text-sm mt-3" style={{ color: "var(--color-muted)" }}>
         <span>
-          A made-up sample session. You can also play it on the{" "}
-          <External href={DASHBOARD} className="link">live dashboard</External>.
+          A made-up sample session, simplified. On the{" "}
+          <External href={DASHBOARD} className="link">real dashboard</External>, each turn appears in a list once it's
+          finished.
         </span>
         <button
           type="button"
