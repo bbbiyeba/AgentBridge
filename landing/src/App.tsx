@@ -12,158 +12,125 @@ import {
   useIntegrations,
 } from "./integrations";
 import type { FigmaImage, GitHubStats } from "./integrations";
-import { AlertCircle, ArrowRight, ArrowUpRight, Calendar, Check, Close, Download, GitBranch, Menu, Star } from "./icons";
+import { ArrowUpRight, Check, GitBranch, Star } from "./icons";
 
-const AGENTS = [
-  { id: "claude", name: "Claude", vendor: "Anthropic", model: "claude-sonnet-5", color: "var(--color-claude)", mark: "◆" },
-  { id: "gpt", name: "ChatGPT", vendor: "OpenAI", model: "gpt-5", color: "var(--color-chatgpt)", mark: "●" },
-  { id: "llama", name: "Llama 3", vendor: "Ollama · Local", model: "llama3", color: "var(--color-llama)", mark: "▲" },
-];
+const REPO = "https://github.com/bbbiyeba/AgentBridge";
+const DASHBOARD = "https://agent-bridge-one.vercel.app/app";
 
-const NAV_ITEMS = [
-  { label: "Features", href: "#features" },
-  { label: "Agents", href: "#agents" },
-  { label: "Workflow", href: "#workflow" },
-  { label: "Contact", href: "#contact" },
-  { label: "Docs", href: "https://github.com/bbbiyeba/AgentBridge#readme", external: true },
-];
-
-const FEATURES = [
-  {
-    title: "Turn-based agent scheduling",
-    body: "Define which agents run, in which order, and when they hand off. Agents read each other's output — no copy-pasting between tabs.",
-  },
-  {
-    title: "Runs entirely on your machine",
-    body: "No cloud orchestration layer. Your code never leaves your filesystem. Ollama models run air-gapped; remote models go direct to their APIs.",
-  },
-  {
-    title: "One codebase, all agents",
-    body: "Every agent reads and writes the same workspace/ directory and a shared mailboard.json ledger. Changes one agent makes are visible to the next immediately.",
-  },
-  {
-    title: "Mix models by task type",
-    body: "Route architecture decisions to Claude, boilerplate to a fast local model, and code review to ChatGPT. Combine strengths across vendors.",
-  },
-];
-
-function FeatureList() {
+function External({ href, className, children }: { href: string; className?: string; children: ReactNode }) {
   return (
-    <div style={{ borderTop: "1px solid var(--color-border)" }}>
-      {FEATURES.map((f, i) => (
-        <div
-          key={f.title}
-          className="grid gap-4 sm:gap-6 py-7 border-b"
-          style={{ borderColor: "var(--color-border)", gridTemplateColumns: "44px 1fr" }}
-        >
-          <span className="font-black" style={{ fontFamily: "var(--font-display)", color: "var(--color-accent)", fontSize: 15 }}>
-            {String(i + 1).padStart(2, "0")}
-          </span>
-          <div>
-            <h3 className="text-lg font-semibold mb-2" style={{ fontFamily: "var(--font-display)", color: "var(--color-text)" }}>
-              {f.title}
-            </h3>
-            <p className="text-sm leading-relaxed max-w-xl" style={{ color: "var(--color-muted)" }}>
-              {f.body}
-            </p>
-          </div>
-        </div>
-      ))}
-    </div>
+    <a href={href} target="_blank" rel="noopener noreferrer" className={className}>
+      {children}
+    </a>
   );
 }
 
-// The real agent roles from config.example.yaml (role prompts trimmed -- see
-// the repo for the full version). Shown as an actual figure instead of a
-// scripted, looping demo of a terminal that doesn't exist anywhere else.
-const CONFIG_AGENTS = [
-  { name: "architect", provider: "anthropic", model: "claude-sonnet-5" },
-  { name: "reviewer", provider: "openai", model: "gpt-5" },
-  { name: "tester", provider: "ollama", model: "llama3" },
-];
-
-function ConfigLine({ indent, k, v, dash }: { indent: number; k: string; v: string; dash?: boolean }) {
+function Section({ id, title, aside, children }: { id?: string; title: string; aside?: ReactNode; children: ReactNode }) {
   return (
-    <div style={{ paddingLeft: indent * 16 }}>
-      {dash && <span style={{ color: "var(--color-muted)" }}>- </span>}
-      <span style={{ color: "var(--color-accent)" }}>{k}</span>
-      <span style={{ color: "var(--color-muted)" }}>: </span>
-      <span>{v}</span>
-    </div>
-  );
-}
-
-function ConfigFigure() {
-  return (
-    <div>
-      <div style={{ border: "1px solid var(--color-border)" }}>
-        <div
-          className="flex items-center justify-between px-5 py-3 text-xs border-b"
-          style={{ borderColor: "var(--color-border)", color: "var(--color-muted)", fontFamily: "var(--font-mono)" }}
-        >
-          <span>FIG. 1 — config.yaml</span>
-          <span>agentbridge</span>
-        </div>
-        <div className="p-5 text-xs leading-7 overflow-auto" style={{ fontFamily: "var(--font-mono)", color: "var(--color-text)" }}>
-          <div>agents:</div>
-          {CONFIG_AGENTS.map((a) => (
-            <div key={a.name}>
-              <ConfigLine indent={1} k="name" v={a.name} dash />
-              <ConfigLine indent={2} k="provider" v={a.provider} />
-              <ConfigLine indent={2} k="model" v={a.model} />
-            </div>
-          ))}
-        </div>
+    <section id={id} className="wrap pt-20 md:pt-28">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-8 gap-y-3 mb-8">
+        <h2 className="text-2xl md:text-3xl font-bold" style={{ fontFamily: "var(--font-display)", letterSpacing: "-0.015em" }}>
+          {title}
+        </h2>
+        {aside}
       </div>
-      <div className="mt-3 text-xs" style={{ fontFamily: "var(--font-mono)", color: "var(--color-muted)" }}>
-        real shape, trimmed — see config.example.yaml in the repo for role prompts
-      </div>
-    </div>
-  );
-}
-
-// Every major section shares this anatomy: a numbered label running down
-// the left margin (hidden on mobile, where it moves inline above the
-// heading instead) and a hairline rule closing the section off.
-function Section({ index, label, id, children }: { index: string; label: string; id?: string; children: ReactNode }) {
-  return (
-    <section id={id} className="border-t" style={{ borderColor: "var(--color-border)" }}>
-      <div className="max-w-6xl mx-auto grid grid-cols-1 md:grid-cols-[72px_1fr]">
-        <div className="hidden md:flex items-start justify-center pt-20" style={{ borderRight: "1px solid var(--color-border)" }}>
-          <span
-            className="vertical-label text-[11px] uppercase whitespace-nowrap"
-            style={{ fontFamily: "var(--font-mono)", color: "var(--color-muted)", letterSpacing: "0.1em" }}
-          >
-            {index} — {label}
-          </span>
-        </div>
-        <div className="px-6 md:px-12 py-16 md:py-24">
-          <div
-            className="md:hidden text-[11px] uppercase mb-6"
-            style={{ fontFamily: "var(--font-mono)", color: "var(--color-muted)", letterSpacing: "0.1em" }}
-          >
-            {index} — {label}
-          </div>
-          {children}
-        </div>
-      </div>
+      {children}
     </section>
   );
 }
 
-function Heading({ title, aside }: { title: string; aside?: ReactNode }) {
+// A recording of the sample session the dashboard plays, in a wide version
+// and one for phones. The pause button is below it, because the browser's own
+// controls would cover part of the picture. It doesn't start by itself for
+// people who asked for less motion.
+function DemoVideo() {
+  const [narrow, setNarrow] = useState(() => window.matchMedia("(max-width: 700px)").matches);
+  const video = useRef<HTMLVideoElement>(null);
+  const [playing, setPlaying] = useState(false);
+  const [calm] = useState(() => window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+
+  useEffect(() => {
+    const query = window.matchMedia("(max-width: 700px)");
+    const update = () => setNarrow(query.matches);
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, []);
+
+  const name = narrow ? "demo-tall" : "demo-wide";
+  const [width, height] = narrow ? [700, 1056] : [2128, 848];
   return (
-    <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 mb-10 md:mb-12">
-      <h2
-        className="text-3xl md:text-4xl font-black tracking-tight"
-        style={{ fontFamily: "var(--font-display)", color: "var(--color-text)", letterSpacing: "-0.02em" }}
-      >
-        {title}
-      </h2>
-      {aside}
-    </div>
+    <figure className="wrap">
+      <video
+        key={name}
+        ref={video}
+        src={`/${name}.mp4`}
+        poster={`/${name}.jpg`}
+        width={width}
+        height={height}
+        className="w-full h-auto block"
+        autoPlay={!calm}
+        muted
+        loop
+        playsInline
+        onPlay={() => setPlaying(true)}
+        onPause={() => setPlaying(false)}
+        aria-label="Sample session: the architect writes a to-do app, the reviewer fixes a crash on the first run, and the tester adds a test."
+      />
+      <figcaption className="flex items-baseline justify-between gap-6 text-sm mt-3" style={{ color: "var(--color-muted)" }}>
+        <span>
+          A made-up sample session. You can also play it on the{" "}
+          <External href={DASHBOARD} className="link">live dashboard</External>.
+        </span>
+        <button
+          type="button"
+          className="link cursor-pointer"
+          onClick={() => (playing ? video.current?.pause() : video.current?.play().catch(() => {}))}
+        >
+          {playing ? "Pause" : "Play"}
+        </button>
+      </figcaption>
+    </figure>
   );
 }
+
+// The agents from config.example.yaml, without their role prompts.
+const CONFIG = `agents:
+  - name: architect
+    provider: anthropic
+    model: claude-sonnet-5
+  - name: reviewer
+    provider: openai
+    model: gpt-5
+  - name: tester
+    provider: ollama
+    model: llama3`;
+
+const SETUP = `git clone https://github.com/bbbiyeba/AgentBridge.git
+cd AgentBridge
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+cp config.example.yaml config.yaml
+python -m agentbridge web`;
+
+const FACTS = [
+  {
+    q: "Where does my code go?",
+    a: "The files stay in a folder on your computer. On each turn, the agent's provider receives the task, the recent history and up to 60,000 characters of your files. With Ollama, that stays on your machine too.",
+  },
+  {
+    q: "Does it run the code it writes?",
+    a: "No. Agents only write files, and only inside the workspace folder. Read the code before you run it.",
+  },
+  {
+    q: "What does it cost?",
+    a: "AgentBridge is free. Anthropic and OpenAI charge you for each turn, through your own API key. Ollama models are free to run.",
+  },
+  {
+    q: "What if an agent breaks something?",
+    a: "Every turn is saved with a diff of each file it changed, and you can step back through the whole session. It doesn't undo changes for you, so keep your project in git.",
+  },
+];
 
 // Web3Forms access keys are meant to be public client-side (they only let
 // something send TO the registered email, not read anything) - safe to
@@ -278,21 +245,19 @@ function ContactForm() {
         style={{ borderColor: "var(--color-border)", color: "var(--color-text)" }}
       >
         <Check size={16} style={{ color: "var(--color-success)", flexShrink: 0, marginTop: 2 }} />
-        <span>Thanks — that's sent. I'll get back to you soon.</span>
+        <span>Thanks, your message was sent. I'll get back to you soon.</span>
       </div>
     );
   }
 
   return (
     <form onSubmit={handleSubmit} className="flex flex-col gap-3 max-w-md">
-      {/* Visually hidden labels: placeholders vanish while typing and aren't
-          reliably announced by screen readers. */}
-      <label htmlFor="contact-name" className="sr-only">Name</label>
-      <input id="contact-name" type="text" name="name" autoComplete="name" placeholder="First and Last Name" required style={inputStyle} />
-      <label htmlFor="contact-email" className="sr-only">Email</label>
-      <input id="contact-email" type="email" name="email" autoComplete="email" placeholder="Email" required style={inputStyle} />
-      <label htmlFor="contact-message" className="sr-only">Message</label>
-      <textarea id="contact-message" name="message" placeholder="What's up?" required rows={4} maxLength={5000} style={{ ...inputStyle, resize: "vertical" }} />
+      <label htmlFor="contact-name" className="text-sm -mb-1">Name</label>
+      <input id="contact-name" type="text" name="name" autoComplete="name" required style={inputStyle} />
+      <label htmlFor="contact-email" className="text-sm -mb-1">Email</label>
+      <input id="contact-email" type="email" name="email" autoComplete="email" required style={inputStyle} />
+      <label htmlFor="contact-message" className="text-sm -mb-1">Message</label>
+      <textarea id="contact-message" name="message" required rows={4} maxLength={5000} style={{ ...inputStyle, resize: "vertical" }} />
       {/* Honeypot: hidden from people and screen readers; bots fill it in and the backend drops their message. */}
       <input
         type="text"
@@ -305,17 +270,16 @@ function ContactForm() {
       <button
         type="submit"
         disabled={status === "sending"}
-        className="inline-flex items-center gap-2 px-5 py-2.5 font-semibold text-xs uppercase tracking-wider transition-opacity w-fit"
+        className="px-5 py-2.5 mt-1 font-semibold text-sm w-fit"
         style={{
           background: "var(--color-text)",
           color: "var(--color-bg)",
-          fontFamily: "var(--font-display)",
           opacity: status === "sending" ? 0.6 : 1,
           cursor: status === "sending" ? "default" : "pointer",
           border: "none",
         }}
       >
-        {status === "sending" ? "Sending..." : "Send message"}
+        {status === "sending" ? "Sending…" : "Send message"}
       </button>
       {status === "error" && (
         <p className="text-xs" role="alert" style={{ color: "var(--color-error)" }}>
@@ -344,8 +308,7 @@ function DesignShowcase() {
   if (!enabled || (!images.length && !error)) return null;
 
   return (
-    <Section index="08" label="DESIGNED IN FIGMA" id="design">
-      <Heading title="Designed in Figma" />
+    <Section id="design" title="Designed in Figma">
       {error ? (
         <p className="text-sm" style={{ color: "var(--color-muted)" }}>
           {error}
@@ -415,9 +378,9 @@ function GitHubSection() {
   ];
 
   return (
-    <Section index="07" label="BUILT IN THE OPEN" id="github">
-      <Heading
-        title="Built in the open"
+    <Section
+        id="github"
+        title="My GitHub"
         aside={
           <a
             href={stats.profile.html_url}
@@ -429,8 +392,7 @@ function GitHubSection() {
             github.com/{stats.profile.login} <ArrowUpRight size={13} />
           </a>
         }
-      />
-
+      >
       <div
         className={`grid grid-cols-2 ${tiles.length > 3 ? "sm:grid-cols-4" : "sm:grid-cols-3"} mb-12`}
         style={{ borderTop: "1px solid var(--color-border)" }}
@@ -512,8 +474,7 @@ function BookingSection() {
   const url = useIntegrations()?.calendly?.url;
   if (!url) return null;
   return (
-    <Section index="06" label="BOOK A CALL" id="book">
-      <Heading title="Grab a slot on my calendar" />
+    <Section id="book" title="Book a call">
       <div style={{ border: "1px solid var(--color-border)" }}>
         <iframe
           src={calendlyEmbedUrl(url)}
@@ -539,12 +500,9 @@ function BookingLink() {
   return (
     <a
       href="#book"
-      className="inline-flex items-center gap-2 text-sm w-fit"
-      style={{ color: "var(--color-muted)", fontFamily: "var(--font-body)" }}
-      onMouseEnter={(e) => ((e.currentTarget as HTMLElement).style.color = "var(--color-text)")}
-      onMouseLeave={(e) => ((e.currentTarget as HTMLElement).style.color = "var(--color-muted)")}
+      className="link text-sm w-fit"
     >
-      <Calendar size={15} style={{ color: "var(--color-accent)" }} /> Book a call
+      Book a call
     </a>
   );
 }
@@ -559,406 +517,144 @@ function ResumeLink() {
       href={driveFileUrl("resume")}
       target="_blank"
       rel="noopener noreferrer"
-      className="inline-flex items-center gap-2 text-sm w-fit"
-      style={{ color: "var(--color-muted)", fontFamily: "var(--font-body)" }}
-      onMouseEnter={(e) => ((e.currentTarget as HTMLElement).style.color = "var(--color-text)")}
-      onMouseLeave={(e) => ((e.currentTarget as HTMLElement).style.color = "var(--color-muted)")}
+      className="link text-sm w-fit"
     >
-      <Download size={15} style={{ color: "var(--color-accent)" }} /> Resume
+      Resume
     </a>
   );
 }
 
-// Rotates which agent reads as "active" every 2.2s -- a small sign of life,
-// not a demo. Off entirely under prefers-reduced-motion, in which case the
-// roster just lists all three with no highlight.
-function AgentRoster() {
-  const [active, setActive] = useState<number | null>(null);
-
-  useEffect(() => {
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    setActive(0);
-    const id = setInterval(() => setActive((a) => ((a ?? 0) + 1) % AGENTS.length), 2200);
-    return () => clearInterval(id);
-  }, []);
-
-  return (
-    <div style={{ borderTop: "1px solid var(--color-border)" }}>
-      {AGENTS.map((agent, i) => {
-        const isActive = active === i;
-        return (
-          <div
-            key={agent.id}
-            className="flex items-center justify-between gap-6 py-5 border-b transition-colors duration-300"
-            style={{
-              borderColor: "var(--color-border)",
-              borderLeft: `2px solid ${isActive ? agent.color : "transparent"}`,
-              paddingLeft: isActive ? 18 : 20,
-            }}
-          >
-            <div className="flex items-center gap-4">
-              <span style={{ fontFamily: "var(--font-mono)", color: agent.color, fontSize: 16 }}>{agent.mark}</span>
-              <div>
-                <div className="font-semibold text-sm" style={{ fontFamily: "var(--font-display)", color: "var(--color-text)" }}>
-                  {agent.name}
-                </div>
-                <div className="text-xs mt-0.5" style={{ color: "var(--color-muted)" }}>
-                  {agent.vendor}
-                </div>
-              </div>
-            </div>
-            <div className="flex items-center gap-4">
-              <span className="text-xs" style={{ fontFamily: "var(--font-mono)", color: "var(--color-muted)" }}>
-                {agent.model}
-              </span>
-              <span
-                className="text-xs hidden sm:inline"
-                style={{ fontFamily: "var(--font-mono)", color: isActive ? agent.color : "var(--color-border-bright)" }}
-              >
-                {isActive ? "active" : "ready"}
-              </span>
-            </div>
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
 export default function App() {
-  const [menuOpen, setMenuOpen] = useState(false);
-
   return (
-    <div style={{ background: "var(--color-bg)", minHeight: "100vh" }}>
-      {/* Nav */}
-      <nav
-        className="sticky top-0 z-50 flex items-center justify-between px-6 md:px-12 py-4 border-b"
-        style={{ background: "var(--color-bg)", borderColor: "var(--color-border)" }}
-      >
-        <div className="flex items-center gap-2.5">
-          <div style={{ width: 14, height: 14, background: "var(--color-accent)", clipPath: "polygon(50% 0, 100% 100%, 0 100%)" }} />
-          <span
-            className="font-black text-sm"
-            style={{ fontFamily: "var(--font-display)", color: "var(--color-text)", letterSpacing: "0.01em" }}
-          >
-            AgentBridge
-          </span>
-        </div>
-
-        <div className="hidden md:flex items-center gap-8">
-          {NAV_ITEMS.map((item) => (
-            <a
-              key={item.label}
-              href={item.href}
-              target={item.external ? "_blank" : undefined}
-              rel={item.external ? "noopener noreferrer" : undefined}
-              className="text-xs uppercase transition-colors duration-200"
-              style={{ color: "var(--color-muted)", fontFamily: "var(--font-body)", letterSpacing: "0.08em" }}
-              onMouseEnter={(e) => ((e.target as HTMLElement).style.color = "var(--color-text)")}
-              onMouseLeave={(e) => ((e.target as HTMLElement).style.color = "var(--color-muted)")}
-            >
-              {item.label}
-            </a>
-          ))}
-        </div>
-
-        <div className="flex items-center gap-3">
-          <a
-            href="https://github.com/bbbiyeba/AgentBridge"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="hidden md:inline-flex items-center gap-1.5 text-xs uppercase px-3 py-1.5 border transition-colors"
-            style={{ fontFamily: "var(--font-mono)", color: "var(--color-muted)", borderColor: "var(--color-border)", letterSpacing: "0.06em" }}
-          >
-            GitHub <ArrowUpRight size={12} />
-          </a>
-          <button
-            className="md:hidden"
-            onClick={() => setMenuOpen(!menuOpen)}
-            style={{ color: "var(--color-text)" }}
-            aria-label={menuOpen ? "Close menu" : "Open menu"}
-            aria-expanded={menuOpen}
-            aria-controls="mobile-menu"
-          >
-            {menuOpen ? <Close size={20} /> : <Menu size={20} />}
-          </button>
+    <>
+      <nav className="wrap flex items-center justify-between gap-4 py-5 text-sm">
+        <a href="/" className="font-bold text-base" style={{ fontFamily: "var(--font-display)" }}>
+          AgentBridge
+        </a>
+        <div className="flex items-center gap-4 sm:gap-7" style={{ color: "var(--color-muted)" }}>
+          <a href="#setup" className="quiet">Setup</a>
+          <a href="#contact" className="quiet">Contact</a>
+          <External href={REPO} className="quiet">GitHub</External>
         </div>
       </nav>
 
-      {menuOpen && (
-        <div
-          id="mobile-menu"
-          className="md:hidden border-b px-6 py-4 flex flex-col gap-4"
-          style={{ background: "var(--color-surface)", borderColor: "var(--color-border)" }}
-        >
-          {NAV_ITEMS.map((item) => (
-            <a
-              key={item.label}
-              href={item.href}
-              target={item.external ? "_blank" : undefined}
-              rel={item.external ? "noopener noreferrer" : undefined}
-              className="text-sm uppercase"
-              style={{ color: "var(--color-muted)", letterSpacing: "0.06em" }}
-              onClick={() => setMenuOpen(false)}
-            >
-              {item.label}
-            </a>
-          ))}
-        </div>
-      )}
-
-      {/* Hero */}
-      <header className="border-b" style={{ borderColor: "var(--color-border)" }}>
-        <div className="max-w-6xl mx-auto grid grid-cols-1 md:grid-cols-[72px_1fr] pt-16 md:pt-24 pb-14 md:pb-20 px-6 md:px-12">
-          <div className="hidden md:block text-xs" style={{ fontFamily: "var(--font-mono)", color: "var(--color-muted)" }}>
-            N°1
-          </div>
-          <div className="max-w-3xl">
-            <div
-              className="inline-flex items-center gap-2.5 text-xs mb-7 uppercase"
-              style={{ fontFamily: "var(--font-mono)", color: "var(--color-muted)", letterSpacing: "0.1em" }}
-            >
-              <span style={{ width: 14, height: 1, background: "var(--color-accent)" }} />
-              Local-first multi-agent orchestration
-            </div>
-
-            <h1
-              className="text-4xl md:text-6xl lg:text-7xl font-black leading-[0.98] mb-6"
-              style={{ fontFamily: "var(--font-display)", color: "var(--color-text)", letterSpacing: "-0.025em" }}
-            >
-              Multiple AI agents.
-              <br />
-              <span style={{ color: "var(--color-accent)" }}>One codebase.</span>
-            </h1>
-
-            <p className="text-base md:text-lg leading-relaxed mb-9 max-w-xl" style={{ color: "var(--color-muted)" }}>
-              Claude, ChatGPT, and local Ollama models take turns working on your project — reading each other's changes, no copy-pasting. Runs entirely on your machine.
-            </p>
-
-            <div className="inline-flex border w-fit" style={{ borderColor: "var(--color-border)" }}>
-              <a
-                href="https://agent-bridge-one.vercel.app/app"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-2 px-5 md:px-6 py-3 text-xs md:text-sm font-semibold uppercase border-r transition-opacity"
-                style={{
-                  background: "var(--color-text)",
-                  color: "var(--color-bg)",
-                  fontFamily: "var(--font-display)",
-                  borderColor: "var(--color-border)",
-                  letterSpacing: "0.05em",
-                }}
-                onMouseEnter={(e) => ((e.currentTarget as HTMLElement).style.opacity = "0.88")}
-                onMouseLeave={(e) => ((e.currentTarget as HTMLElement).style.opacity = "1")}
-              >
-                See it in action <ArrowRight size={14} />
-              </a>
-              <a
-                href="https://github.com/bbbiyeba/AgentBridge#readme"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-2 px-5 md:px-6 py-3 text-xs md:text-sm font-semibold uppercase transition-colors"
-                style={{ color: "var(--color-muted)", fontFamily: "var(--font-display)", letterSpacing: "0.05em" }}
-                onMouseEnter={(e) => ((e.currentTarget as HTMLElement).style.color = "var(--color-text)")}
-                onMouseLeave={(e) => ((e.currentTarget as HTMLElement).style.color = "var(--color-muted)")}
-              >
-                Read the docs
-              </a>
-            </div>
-          </div>
-        </div>
-
-        <div
-          className="max-w-6xl mx-auto grid grid-cols-1 sm:grid-cols-3 px-6 md:px-12"
-          style={{ borderTop: "1px solid var(--color-border)" }}
-        >
-          {AGENTS.map((a, i) => (
-            <div
-              key={a.id}
-              className={`py-5 border-b sm:border-b-0 ${i > 0 ? "sm:pl-6" : ""} ${i < AGENTS.length - 1 ? "sm:pr-6 sm:border-r" : ""}`}
-              style={{ borderColor: "var(--color-border)" }}
-            >
-              <div className="text-xs uppercase" style={{ color: "var(--color-muted)", fontFamily: "var(--font-mono)", letterSpacing: "0.1em" }}>
-                {a.name}
-              </div>
-              <div className="text-sm mt-1.5" style={{ fontFamily: "var(--font-mono)", color: "var(--color-text)" }}>
-                {a.model}
-              </div>
-            </div>
-          ))}
-        </div>
-      </header>
-
-      {/* Features */}
-      <Section index="01" label="WHAT IT DOES" id="features">
-        <Heading title="Four ideas, one tool" />
-        <FeatureList />
-      </Section>
-
-      {/* Agents roster */}
-      <Section index="02" label="CONNECTED AGENTS" id="agents">
-        <Heading
-          title="Mix any model, any vendor"
-          aside={
-            <p className="text-sm max-w-xs leading-relaxed" style={{ color: "var(--color-muted)" }}>
-              Connect Claude, ChatGPT, or any Ollama model. Add an agent by naming it, its provider, and a model in config.yaml.
-            </p>
-          }
-        />
-        <AgentRoster />
-      </Section>
-
-      {/* Workflow */}
-      <Section index="03" label="THE PIPELINE" id="workflow">
-        <Heading title="One YAML file, one pipeline" />
-        <div className="grid md:grid-cols-2 gap-12 md:gap-16 items-start">
-          <div>
-            <p className="text-sm leading-relaxed mb-8" style={{ color: "var(--color-muted)" }}>
-              Define a pipeline in a single YAML file. AgentBridge drives each agent in sequence, passing working directory state and the prior agent's output as context. No wrappers, no abstractions — just your code and the models.
-            </p>
-            <div style={{ borderTop: "1px solid var(--color-border)" }}>
-              {[
-                { step: "01", label: "Write config.yaml", detail: "Define each agent's name, provider, model, and role prompt" },
-                { step: "02", label: "Run python -m agentbridge run", detail: "Runs each agent in turn against your workspace" },
-                { step: "03", label: "Review the diff", detail: "Each agent's changes committed atomically" },
-              ].map((s) => (
-                <div key={s.step} className="flex items-start gap-4 py-5 border-b" style={{ borderColor: "var(--color-border)" }}>
-                  <span className="text-xs pt-0.5" style={{ fontFamily: "var(--font-mono)", color: "var(--color-accent)" }}>
-                    {s.step}
-                  </span>
-                  <div>
-                    <div className="text-sm font-medium mb-0.5" style={{ fontFamily: "var(--font-display)", color: "var(--color-text)" }}>
-                      {s.label}
-                    </div>
-                    <div className="text-xs" style={{ color: "var(--color-muted)" }}>
-                      {s.detail}
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <ConfigFigure />
-        </div>
-      </Section>
-
-      {/* CTA */}
-      <Section index="04" label="GET STARTED">
-        <Heading title="Start orchestrating in minutes" />
-        <div className="p-8 md:p-12" style={{ border: "1px solid var(--color-border)" }}>
-          <p className="text-sm leading-relaxed mb-8 max-w-xl" style={{ color: "var(--color-muted)" }}>
-            Needs Python 3.11+. Bring your own Anthropic/OpenAI keys, or use Ollama with no keys at all.
-          </p>
-
-          <div
-            className="flex flex-col gap-1.5 px-5 py-3.5 mb-8 w-fit"
-            style={{ background: "var(--color-bg)", border: "1px solid var(--color-border)", fontFamily: "var(--font-mono)", fontSize: 13 }}
+      <main>
+        <header className="wrap pt-12 md:pt-20 pb-12 md:pb-14">
+          <h1
+            className="text-4xl md:text-5xl font-bold leading-[1.08] max-w-3xl"
+            style={{ fontFamily: "var(--font-display)", letterSpacing: "-0.02em" }}
           >
-            <div><span style={{ color: "var(--color-accent)" }}>$</span> <span style={{ color: "var(--color-text)" }}>git clone https://github.com/bbbiyeba/AgentBridge.git</span></div>
-            <div><span style={{ color: "var(--color-accent)" }}>$</span> <span style={{ color: "var(--color-text)" }}>pip install -r requirements.txt</span></div>
-            <div><span style={{ color: "var(--color-accent)" }}>$</span> <span style={{ color: "var(--color-text)" }}>python -m agentbridge web</span></div>
+            Let Claude, ChatGPT and Llama work on the same code
+          </h1>
+          <p className="text-base md:text-lg leading-relaxed mt-5 max-w-2xl" style={{ color: "var(--color-muted)" }}>
+            One agent writes, the next reviews, another adds tests. Each one reads what the others did, so you don't
+            copy and paste between chat windows.
+          </p>
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-4 mt-8 text-sm">
+            <External href={DASHBOARD} className="button">Open the dashboard</External>
+            <a href="#setup" className="link">Run it on your computer</a>
+          </div>
+        </header>
+
+        <DemoVideo />
+
+        <Section id="how" title="How it works">
+          <div className="grid md:grid-cols-[1fr_minmax(0,380px)] gap-10 md:gap-16 items-start">
+            <div className="flex flex-col gap-5 leading-relaxed max-w-xl">
+              <p>
+                You list your agents in a file called <code>config.yaml</code>. Each has a name, a model and a role you
+                write yourself. You can mix providers or give every agent the same one.
+              </p>
+              <p>
+                Then you describe a task. The first agent gets the task and the files, makes its changes, leaves a short
+                message and picks who goes next. Only one agent works at a time.
+              </p>
+              <p>
+                If the files changed while an agent was working, its result is rejected, so newer work isn't
+                overwritten.
+              </p>
+            </div>
+            <pre className="code" tabIndex={0} aria-label="Example config.yaml">{CONFIG}</pre>
           </div>
 
-          <div className="inline-flex border w-fit" style={{ borderColor: "var(--color-border)" }}>
-            <a
-              href="https://github.com/bbbiyeba/AgentBridge#readme"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold uppercase border-r transition-opacity"
-              style={{ background: "var(--color-text)", color: "var(--color-bg)", fontFamily: "var(--font-display)", borderColor: "var(--color-border)", letterSpacing: "0.05em" }}
-              onMouseEnter={(e) => ((e.currentTarget as HTMLElement).style.opacity = "0.88")}
-              onMouseLeave={(e) => ((e.currentTarget as HTMLElement).style.opacity = "1")}
-            >
-              Read the docs <ArrowRight size={13} />
-            </a>
-            <a
-              href="https://github.com/bbbiyeba/AgentBridge"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold uppercase transition-colors"
-              style={{ color: "var(--color-muted)", fontFamily: "var(--font-display)", letterSpacing: "0.05em" }}
-              onMouseEnter={(e) => ((e.currentTarget as HTMLElement).style.color = "var(--color-text)")}
-              onMouseLeave={(e) => ((e.currentTarget as HTMLElement).style.color = "var(--color-muted)")}
-            >
-              View on GitHub
-            </a>
-          </div>
-        </div>
-      </Section>
+          <figure className="mt-14 hidden md:block">
+            <img
+              src="/timeline.png"
+              width={2000}
+              height={1720}
+              loading="lazy"
+              className="w-full h-auto block"
+              style={{ border: "1px solid var(--color-border)" }}
+              alt="The dashboard timeline: the turns of three agents, each with a message, a diff of the files it changed, and who it handed off to"
+            />
+            <figcaption className="text-sm mt-3" style={{ color: "var(--color-muted)" }}>
+              Every turn stays in the timeline, with its message and a diff of each file.
+            </figcaption>
+          </figure>
+        </Section>
 
-      {/* Contact */}
-      <Section index="05" label="GET IN TOUCH" id="contact">
-        <Heading title="Questions, bugs, or ideas?" />
-        <p className="text-sm leading-relaxed mb-10 max-w-md" style={{ color: "var(--color-muted)" }}>
-          Send a message directly, or open an issue on GitHub if it's a bug or feature request.
-        </p>
-        <div className="grid md:grid-cols-2 gap-12 items-start">
-          <ContactForm />
-          <div className="flex flex-col gap-3">
-            <a
-              href="https://github.com/bbbiyeba/AgentBridge/issues"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-2 text-sm w-fit"
-              style={{ color: "var(--color-muted)", fontFamily: "var(--font-body)" }}
-              onMouseEnter={(e) => ((e.currentTarget as HTMLElement).style.color = "var(--color-text)")}
-              onMouseLeave={(e) => ((e.currentTarget as HTMLElement).style.color = "var(--color-muted)")}
-            >
-              <AlertCircle size={15} style={{ color: "var(--color-accent)" }} /> Report an issue
-            </a>
-            <OptionalSection name="ResumeLink">
-              <ResumeLink />
-            </OptionalSection>
-            <OptionalSection name="BookingLink">
-              <BookingLink />
-            </OptionalSection>
+        <Section title="Before you use it">
+          <div className="max-w-3xl" style={{ borderTop: "1px solid var(--color-border)" }}>
+            {FACTS.map((fact) => (
+              <details key={fact.q} className="fact">
+                <summary>{fact.q}</summary>
+                <p className="leading-relaxed pb-5 pr-8" style={{ color: "var(--color-muted)" }}>{fact.a}</p>
+              </details>
+            ))}
           </div>
-        </div>
-      </Section>
+        </Section>
 
-      {/* Integration-driven sections. They appear only once the backend
-          reports them configured, so they sit below Contact: loading late
-          can't push the contact form down while someone is using it. */}
-      <OptionalSection name="Booking">
-        <BookingSection />
-      </OptionalSection>
-      <OptionalSection name="GitHub">
-        <GitHubSection />
-      </OptionalSection>
-      <OptionalSection name="Design">
-        <DesignShowcase />
-      </OptionalSection>
+        <Section id="setup" title="Run it on your computer">
+          <p className="leading-relaxed max-w-2xl mb-6" style={{ color: "var(--color-muted)" }}>
+            You need Python 3.11 or newer, and an API key for each paid provider you use. On macOS or Linux:
+          </p>
+          <pre className="code" tabIndex={0} aria-label="Setup commands">{SETUP}</pre>
+          <p className="leading-relaxed max-w-2xl mt-6" style={{ color: "var(--color-muted)" }}>
+            Then open <code>http://127.0.0.1:5050/app</code>. The{" "}
+            <External href={`${REPO}#quick-start`} className="link">README</External> has the Windows commands and shows
+            where to put your keys.
+          </p>
+        </Section>
 
-      {/* Footer */}
-      <footer className="border-t px-6 md:px-12 py-8" style={{ borderColor: "var(--color-border)" }}>
-        <div className="max-w-6xl mx-auto flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-          <div className="flex items-center gap-2.5">
-            <div style={{ width: 10, height: 10, background: "var(--color-accent)", clipPath: "polygon(50% 0, 100% 100%, 0 100%)" }} />
-            <span className="text-xs" style={{ fontFamily: "var(--font-body)", color: "var(--color-muted)" }}>
-              Built by{" "}
-              <a
-                href="https://www.linkedin.com/in/bryce-biyeba/"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="font-semibold transition-colors hover:text-[var(--color-text)]"
-                style={{ color: "var(--color-muted)" }}
-              >
-                Bryce Biyeba
-              </a>
-            </span>
+        <Section id="contact" title="Contact">
+          <div className="grid md:grid-cols-2 gap-10 md:gap-16 items-start">
+            <ContactForm />
+            <div className="flex flex-col gap-3 leading-relaxed" style={{ color: "var(--color-muted)" }}>
+              <p>
+                Found a bug or missing something? <External href={`${REPO}/issues`} className="link">Open an issue on GitHub</External>.
+                For anything else, use the form.
+              </p>
+              <OptionalSection name="ResumeLink">
+                <ResumeLink />
+              </OptionalSection>
+              <OptionalSection name="BookingLink">
+                <BookingLink />
+              </OptionalSection>
+            </div>
           </div>
-          <div className="flex items-center gap-6 text-xs uppercase" style={{ color: "var(--color-muted)", fontFamily: "var(--font-mono)", letterSpacing: "0.06em" }}>
-            <a href="https://github.com/bbbiyeba/AgentBridge#readme" target="_blank" rel="noopener noreferrer" className="transition-colors hover:text-[var(--color-text)]">docs</a>
-            <a href="https://github.com/bbbiyeba/AgentBridge" target="_blank" rel="noopener noreferrer" className="transition-colors hover:text-[var(--color-text)]">github</a>
-            <a href="https://agent-bridge-one.vercel.app/app" target="_blank" rel="noopener noreferrer" className="transition-colors hover:text-[var(--color-text)]">dashboard</a>
-            <a href="https://www.linkedin.com/in/bryce-biyeba/" target="_blank" rel="noopener noreferrer" className="transition-colors hover:text-[var(--color-text)]">linkedin</a>
-            <a href="https://github.com/bbbiyeba/AgentBridge/blob/main/LICENSE" target="_blank" rel="noopener noreferrer" className="transition-colors hover:text-[var(--color-text)]">MIT license</a>
-            <a href="#contact" className="transition-colors hover:text-[var(--color-text)]">contact</a>
-          </div>
-        </div>
+        </Section>
+
+        {/* Integration-driven sections. They appear only once the backend
+            reports them configured, so they sit below Contact: loading late
+            can't push the contact form down while someone is using it. */}
+        <OptionalSection name="Booking">
+          <BookingSection />
+        </OptionalSection>
+        <OptionalSection name="GitHub">
+          <GitHubSection />
+        </OptionalSection>
+        <OptionalSection name="Design">
+          <DesignShowcase />
+        </OptionalSection>
+      </main>
+
+      <footer className="wrap flex flex-wrap justify-between gap-x-8 gap-y-3 text-sm mt-24 py-8" style={{ color: "var(--color-muted)" }}>
+        <span>
+          Built by <External href="https://www.linkedin.com/in/bryce-biyeba/" className="link">Bryce Biyeba</External>
+        </span>
+        <External href={`${REPO}/blob/main/LICENSE`} className="quiet">MIT license</External>
       </footer>
       <Analytics />
-    </div>
+    </>
   );
 }
