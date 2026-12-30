@@ -594,14 +594,14 @@ export default function App() {
         </Section>
 
         <Section title="Before you use it">
-          <dl className="grid md:grid-cols-2 gap-x-16 gap-y-9">
+          <div className="max-w-3xl" style={{ borderTop: "1px solid var(--color-border)" }}>
             {FACTS.map((fact) => (
-              <div key={fact.q}>
-                <dt className="font-semibold mb-2">{fact.q}</dt>
-                <dd className="leading-relaxed" style={{ color: "var(--color-muted)" }}>{fact.a}</dd>
-              </div>
+              <details key={fact.q} className="fact">
+                <summary>{fact.q}</summary>
+                <p className="leading-relaxed pb-5 pr-8" style={{ color: "var(--color-muted)" }}>{fact.a}</p>
+              </details>
             ))}
-          </dl>
+          </div>
         </Section>
 
         <Section id="setup" title="Run it on your computer">
