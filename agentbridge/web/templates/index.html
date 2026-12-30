@@ -28,9 +28,8 @@
     </header>
 
     <p id="ephemeral-banner" class="notice" role="note" hidden>
-      Demo hosting: this runs on serverless hosting, so the task, ledger and files can reset
-      without warning and may differ between page loads. For a workspace that keeps its
-      state, run AgentBridge locally or on PythonAnywhere (see the README).
+      This is a shared demo. Your task and files can disappear at any time. To keep your work,
+      <a href="https://github.com/bbbiyeba/AgentBridge#quick-start" target="_blank" rel="noopener noreferrer">run AgentBridge on your computer</a>.
     </p>
 
     <div class="thread-scroll" id="thread-scroll">
@@ -120,6 +119,7 @@
             <span id="demo-progress"></span>
           </div>
           <p class="demo-hint">
+            This sample is simplified. In a real session, each turn appears in a list once it's finished.
             To run your own: {% if require_client_keys %}add an API key with the key button at the top, {% endif %}set a task above, then pick an agent below.
           </p>
         </section>
