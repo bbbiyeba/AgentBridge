@@ -21,11 +21,7 @@
      token from any agent's brand color, even where the hue is close. */
   --color-success: #5bbf82;
 
-  /* Per-agent identity colors, used sparingly (a small marker, never a
-     filled card) so they read as labels, not decoration. */
-  --color-claude: #8d86c7;
-  --color-chatgpt: #5bbf82;
-  --color-llama: #5aa7a3;
+  --color-error: #e2574c;
 }
 
 * {
@@ -57,17 +53,50 @@ html {
   background: var(--color-border-bright);
 }
 
-/* In-page links (#contact, #book, ...) land below the sticky nav instead
-   of under it. */
-section[id] {
-  scroll-margin-top: 72px;
+.wrap {
+  width: 100%;
+  max-width: 1112px;
+  margin-inline: auto;
+  padding-inline: 24px;
 }
 
-/* A rotated vertical section label (the left-margin index column) needs
-   its own writing mode; kept here so JSX only sets layout, not text flow. */
-.vertical-label {
-  writing-mode: vertical-rl;
-  text-orientation: mixed;
+.link {
+  color: var(--color-text);
+  text-decoration: underline;
+  text-decoration-color: var(--color-muted);
+  text-underline-offset: 3px;
+}
+.link:hover,
+.quiet:hover {
+  color: var(--color-accent);
+}
+.button {
+  padding: 11px 20px;
+  background: var(--color-text);
+  color: var(--color-bg);
+  font-weight: 600;
+}
+.button:hover {
+  background: var(--color-accent);
+}
+
+code,
+.code {
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+.code {
+  max-width: 100%;
+  padding: 18px 20px;
+  overflow-x: auto;
+  line-height: 1.75;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
 }
 
 @media (prefers-reduced-motion: reduce) {

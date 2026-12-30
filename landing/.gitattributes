@@ -39,6 +39,11 @@ public/*.png -filter -diff -merge -text
 *.mpg                filter=lfs diff=lfs merge=lfs -text
 *.mpeg               filter=lfs diff=lfs merge=lfs -text
 
+# The homepage's demo video and its still images, excluded for the same reason
+# as public/*.png above. They're small (~200KB each).
+public/*.mp4 -filter -diff -merge -text
+public/*.jpg -filter -diff -merge -text
+
 # ---------------------------------------------------------------------------
 # Audio
 # ---------------------------------------------------------------------------
