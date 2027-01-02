@@ -545,11 +545,11 @@ export default function App() {
             className="text-4xl md:text-5xl font-bold leading-[1.08] max-w-3xl"
             style={{ fontFamily: "var(--font-display)", letterSpacing: "-0.02em" }}
           >
-            Let Claude, ChatGPT and Llama work on the same code
+            Stop copying and pasting between Claude and ChatGPT
           </h1>
           <p className="text-base md:text-lg leading-relaxed mt-5 max-w-2xl" style={{ color: "var(--color-muted)" }}>
-            One agent writes, the next reviews, another adds tests. Each one reads what the others did, so you don't
-            copy and paste between chat windows.
+            AgentBridge lets them take turns on the same code. One agent writes, the next reviews, another adds tests, and
+            each one reads what the others did.
           </p>
           <div className="flex flex-wrap items-center gap-x-6 gap-y-4 mt-8 text-sm">
             <External href={DASHBOARD} className="button">Open the dashboard</External>

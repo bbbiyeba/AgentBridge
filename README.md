@@ -1,8 +1,8 @@
 # AgentBridge
 
-**Give Claude, ChatGPT and local Ollama models one codebase, and let them take
-turns building it.** One agent writes, the next reviews, another adds tests.
-Each reads what the others did, so you don't copy and paste between chat windows.
+**Stop copying and pasting between Claude and ChatGPT.** AgentBridge lets them
+take turns on the same code, along with local Ollama models. One agent writes,
+the next reviews, another adds tests, and each one reads what the others did.
 
 [Website](https://agentbridge-site-pi.vercel.app) ·
 [Live dashboard](https://agent-bridge-one.vercel.app/app) ·
